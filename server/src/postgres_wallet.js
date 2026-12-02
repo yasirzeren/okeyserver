@@ -256,17 +256,44 @@ class PostgresWallet {
     });
   }
 
-  async adminLookup(token, email) {
+  async adminLookup(token, query) {
     if (!await this.isAdmin(await this.authenticate(token))) return fail('Yönetici yetkisi gerekli.');
-    if (typeof email !== 'string' || email.length > 254) return fail('Geçerli bir e-posta gir.');
-    const target = await this.db.get('SELECT id,name,carrots FROM accounts WHERE email = ?', email.trim().toLowerCase());
-    return target ? { ok: true, target: { ...target, carrots: Number(target.carrots) } } : fail('Oyuncu bulunamadı.');
+    if (typeof query !== 'string' || !query.trim() || query.length > 254) {
+      return fail('E-posta veya oyuncu kimliği gir.');
+    }
+    const trimmed = query.trim();
+    const row = await this.db.get(`
+      SELECT a.id, a.name, a.email, a.carrots, p.code AS "playerCode"
+      FROM accounts a
+      LEFT JOIN player_codes p ON p.account_id = a.id
+      WHERE a.email = ? OR p.code = ?
+    `, trimmed.toLowerCase(), trimmed);
+    if (!row) return fail('Oyuncu bulunamadı.');
+    const full = await this.profile(row.id);
+    return {
+      ok: true,
+      target: {
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        carrots: Number(row.carrots),
+        playerCode: row.playerCode || full?.playerCode || null,
+      },
+    };
   }
 
-  async adminAdjust(token, { accountId, amount, reason, requestId }) {
+  async adminAdjust(token, { accountId, playerCode, amount, reason, requestId }) {
     const admin = await this.authenticate(token);
     if (!await this.isAdmin(admin)) return fail('Yönetici yetkisi gerekli.');
-    if (typeof accountId !== 'string' || accountId.length !== 36 ||
+    const rawCode = typeof playerCode === 'string' && playerCode.trim()
+      ? playerCode.trim()
+      : (typeof accountId === 'string' && /^\d{8}$/.test(accountId.trim()) ? accountId.trim() : null);
+    let resolvedId = typeof accountId === 'string' && accountId.length === 36 ? accountId : null;
+    if (!resolvedId && rawCode && /^\d{8}$/.test(rawCode)) {
+      resolvedId = (await this.db.get('SELECT account_id FROM player_codes WHERE code = ?', rawCode))?.account_id ?? null;
+      if (!resolvedId) return fail('Oyuncu bulunamadı.');
+    }
+    if (typeof resolvedId !== 'string' || resolvedId.length !== 36 ||
         !Number.isSafeInteger(amount) || amount === 0 ||
         typeof reason !== 'string' || !reason.trim() || reason.length > 180 ||
         typeof requestId !== 'string' || !/^[0-9a-f]{32}$/.test(requestId)) {
@@ -286,20 +313,20 @@ class PostgresWallet {
             WHERE c.account_id = s.account_id AND c.status <> 'active')`,
       hashToken(token), admin, Date.now());
       if (!authorized) return fail('Yönetici yetkisi gerekli.');
-      const target = await this.profile(accountId, db, true);
-      if (!target || await db.get("SELECT 1 FROM account_controls WHERE account_id = ? AND status = 'deleted'", accountId)) return fail('Oyuncu bulunamadı.');
+      const target = await this.profile(resolvedId, db, true);
+      if (!target || await db.get("SELECT 1 FROM account_controls WHERE account_id = ? AND status = 'deleted'", resolvedId)) return fail('Oyuncu bulunamadı.');
       const previous = await db.get(
         'SELECT account_id,amount,reason FROM admin_adjustments WHERE admin_id = ? AND request_id = ?', admin, requestId);
       if (previous) {
-        return previous.account_id === accountId && Number(previous.amount) === amount && previous.reason === reason
+        return previous.account_id === resolvedId && Number(previous.amount) === amount && previous.reason === reason
           ? { ok: true, target } : fail('Bu işlem kimliği daha önce kullanıldı.');
       }
       if (target.carrots + amount < 0 || !Number.isSafeInteger(target.carrots + amount)) {
         return fail('Bu değişiklik geçerli bir bakiye bırakmıyor.');
       }
-      await db.run('INSERT INTO admin_adjustments VALUES (?,?,?,?,?,?)', admin, requestId, accountId, amount, reason, Date.now());
-      await this.credit(db, accountId, `admin:${admin}:${requestId}`, amount, `Yönetici: ${reason}`);
-      return { ok: true, target: await this.profile(accountId, db) };
+      await db.run('INSERT INTO admin_adjustments VALUES (?,?,?,?,?,?)', admin, requestId, resolvedId, amount, reason, Date.now());
+      await this.credit(db, resolvedId, `admin:${admin}:${requestId}`, amount, `Yönetici: ${reason}`);
+      return { ok: true, target: await this.profile(resolvedId, db) };
     });
   }
 

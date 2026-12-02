@@ -2,6 +2,7 @@
 const { randomBytes } = require('node:crypto');
 const { DAY_MS, latestRewardTime } = require('./carrot_policy');
 const { EMOJIS, emojiById, RENTAL_MS, EMOJI_PRICE, EMOJI_PERMANENT_PRICE, EMOJI_AD_VIEWS, AD_REWARDS } = require('./emoji_catalog');
+const { COSMETICS, COSMETIC_CATEGORIES, cosmeticById } = require('./cosmetic_catalog');
 const { readAdmobUnits, validAdmobUnits } = require('./admob_config');
 const fail = (message, code = 'market_error') => ({ ok: false, message, code });
 const query = (kind, sql, ...args) => ({ kind, sql, args });
@@ -59,11 +60,31 @@ class Market {
             this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
           }
         }
+        const eqDef = this.db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'market_cosmetic_equipped'");
+        if (eqDef && typeof eqDef.sql === 'string' && !eqDef.sql.includes("'theme'")) {
+          this.db.exec(`
+            CREATE TABLE market_cosmetic_equipped_new (
+              account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+              category TEXT NOT NULL CHECK(category IN ('theme','home','tile','rack','frame','finish')),
+              item_id TEXT NOT NULL, updated BIGINT NOT NULL,
+              PRIMARY KEY(account_id, category)
+            );
+            INSERT INTO market_cosmetic_equipped_new (account_id, category, item_id, updated)
+              SELECT account_id, category, item_id, updated FROM market_cosmetic_equipped;
+            DROP TABLE market_cosmetic_equipped;
+            ALTER TABLE market_cosmetic_equipped_new RENAME TO market_cosmetic_equipped;
+          `);
+        }
       });
     } else {
       for (const [table, column, definition] of additions) {
         await this.db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${definition}`);
       }
+      await this.db.exec(`
+        ALTER TABLE market_cosmetic_equipped DROP CONSTRAINT IF EXISTS market_cosmetic_equipped_category_check;
+        ALTER TABLE market_cosmetic_equipped ADD CONSTRAINT market_cosmetic_equipped_category_check
+          CHECK(category IN ('theme','home','tile','rack','frame','finish'));
+      `);
     }
   }
   get configured() { return Object.keys(this.units).length > 0; }
@@ -75,16 +96,28 @@ class Market {
   async identity(token) { return this.wallet.authenticate(token); }
   async snapshot(id, message = '') {
     const now = this.now(), cutoff = latestRewardTime(now);
-    const [account, inventory, daily, progress, completed] = await Promise.all([
+    const [account, inventory, daily, progress, completed, cosmeticInventory, cosmeticEquipped] = await Promise.all([
       this.db.get('SELECT carrots FROM accounts WHERE id = ?', id),
       this.db.all('SELECT emoji_id, expires, permanent FROM market_inventory WHERE account_id = ? AND (permanent = 1 OR expires > ?) ORDER BY emoji_id', id, now),
       this.db.get('SELECT used FROM market_ad_daily WHERE account_id = ? AND cutoff = ?', id, cutoff),
       this.db.all("SELECT emoji_id, COUNT(*) AS n FROM market_ad_offers WHERE account_id = ? AND cutoff = ? AND purpose = 'emoji' AND status = 'completed' GROUP BY emoji_id", id, cutoff),
       this.db.all("SELECT slot, purpose, emoji_id, result_amount FROM market_ad_offers WHERE account_id = ? AND cutoff = ? AND status = 'completed' ORDER BY slot", id, cutoff),
+      this.db.all('SELECT item_id FROM market_cosmetic_inventory WHERE account_id = ? ORDER BY item_id', id),
+      this.db.all('SELECT category, item_id FROM market_cosmetic_equipped WHERE account_id = ?', id),
     ]);
     if (!account) return fail('Hesabına giriş yap.', 'unauthenticated');
     const used = Number(daily?.used ?? 0);
+    const ownedCosmetics = new Set(cosmeticInventory.map((row) => row.item_id));
+    const equippedCosmetics = Object.fromEntries(COSMETIC_CATEGORIES.map((category) => [category, null]));
+    for (const row of cosmeticEquipped) {
+      if (COSMETIC_CATEGORIES.includes(row.category) && ownedCosmetics.has(row.item_id)) {
+        equippedCosmetics[row.category] = row.item_id;
+      }
+    }
     return { ok: true, message, serverTime: now, catalog: EMOJIS,
+      cosmeticCatalog: COSMETICS,
+      cosmeticInventory: [...ownedCosmetics],
+      equippedCosmetics,
       inventory: inventory.map((row) => ({ emojiId: row.emoji_id,
         permanent: Number(row.permanent) === 1,
         expiresAt: Number(row.permanent) === 1 ? null : Number(row.expires) })),
@@ -126,6 +159,52 @@ class Market {
       return { ok: true };
     });
     return result.ok ? { ...await this.snapshot(id, result.duplicate ? '' : permanent ? 'Emoji sınırsız olarak senin.' : 'Emoji 3 gün boyunca senin.'), duplicate: !!result.duplicate } : result;
+  }
+  async buyCosmetic(token, { itemId, requestId } = {}) {
+    const id = await this.identity(token), item = cosmeticById(itemId);
+    if (!id) return fail('Market için hesabına giriş yap.', 'unauthenticated');
+    if (!item || typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)) {
+      return fail('Geçersiz kozmetik satın alma isteği.');
+    }
+    const now = this.now();
+    const result = await this.transaction(function* (lock) {
+      const account = yield get('SELECT carrots FROM accounts WHERE id = ?' + lock, id);
+      if (!account || (yield get("SELECT 1 FROM account_controls WHERE account_id = ? AND status <> 'active'", id))) return fail('Hesap kullanılamıyor.', 'unauthenticated');
+      const previous = yield get('SELECT item_id FROM market_cosmetic_purchases WHERE account_id = ? AND request_id = ?', id, requestId);
+      if (previous) return previous.item_id === itemId ? { ok: true, duplicate: true } : fail('Bu işlem numarası daha önce kullanıldı.');
+      const owned = yield get('SELECT 1 FROM market_cosmetic_inventory WHERE account_id = ? AND item_id = ?', id, itemId);
+      if (owned) return fail('Bu kozmetik zaten sende.', 'already_owned');
+      if (Number(account.carrots) < item.priceCarrots) return fail(`Bu kozmetik için ${item.priceCarrots} havuç gerekiyor.`, 'insufficient_balance');
+      yield run('INSERT INTO market_cosmetic_purchases (account_id, request_id, item_id, price, created) VALUES (?, ?, ?, ?, ?)', id, requestId, itemId, item.priceCarrots, now);
+      yield run('INSERT INTO movements (account_id, ref, amount, reason, time) VALUES (?, ?, ?, ?, ?)', id, 'cosmetic:' + requestId, -item.priceCarrots, item.name + ' · kozmetik', now);
+      yield run('UPDATE accounts SET carrots = carrots - ? WHERE id = ?', item.priceCarrots, id);
+      yield run('INSERT INTO market_cosmetic_inventory (account_id, item_id, created) VALUES (?, ?, ?) ON CONFLICT(account_id, item_id) DO NOTHING', id, itemId, now);
+      yield run('INSERT INTO market_cosmetic_equipped (account_id, category, item_id, updated) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, category) DO UPDATE SET item_id = excluded.item_id, updated = excluded.updated', id, item.category, itemId, now);
+      return { ok: true };
+    });
+    return result.ok ? { ...await this.snapshot(id, result.duplicate ? '' : `${item.name} açıldı ve kuşandı.`), duplicate: !!result.duplicate } : result;
+  }
+  async equipCosmetic(token, { category, itemId = null } = {}) {
+    const id = await this.identity(token);
+    if (!id) return fail('Market için hesabına giriş yap.', 'unauthenticated');
+    if (!COSMETIC_CATEGORIES.includes(category)) return fail('Geçersiz kozmetik kategorisi.');
+    const clearing = itemId == null || itemId === '';
+    const item = clearing ? null : cosmeticById(itemId);
+    if (!clearing && (!item || item.category !== category)) return fail('Geçersiz kozmetik ürünü.');
+    const now = this.now();
+    const result = await this.transaction(function* (lock) {
+      const account = yield get('SELECT id FROM accounts WHERE id = ?' + lock, id);
+      if (!account || (yield get("SELECT 1 FROM account_controls WHERE account_id = ? AND status <> 'active'", id))) return fail('Hesap kullanılamıyor.', 'unauthenticated');
+      if (clearing) {
+        yield run('DELETE FROM market_cosmetic_equipped WHERE account_id = ? AND category = ?', id, category);
+        return { ok: true };
+      }
+      const owned = yield get('SELECT 1 FROM market_cosmetic_inventory WHERE account_id = ? AND item_id = ?', id, itemId);
+      if (!owned) return fail('Önce bu kozmetiği satın almalısın.', 'not_owned');
+      yield run('INSERT INTO market_cosmetic_equipped (account_id, category, item_id, updated) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, category) DO UPDATE SET item_id = excluded.item_id, updated = excluded.updated', id, category, itemId, now);
+      return { ok: true };
+    });
+    return result.ok ? this.snapshot(id, clearing ? 'Varsayılan görünüm seçildi.' : `${item.name} kullanılıyor.`) : result;
   }
   async offer(token, { purpose, emojiId, platform } = {}) {
     const id = await this.identity(token);

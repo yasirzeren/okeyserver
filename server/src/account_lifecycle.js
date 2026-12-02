@@ -6,7 +6,7 @@ function anonymizeStatements(id) {
     {sql:'DELETE FROM community_consents WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM player_blocks WHERE account_id = ? OR target_id = ?',args:[id,id]},
     {sql:'DELETE FROM community_reports WHERE reporter = ? OR target = ?',args:[id,id]},
-    ...['market_ad_transactions','market_ad_offers','market_ad_daily','market_purchases','market_inventory'].map(table=>({sql:`DELETE FROM ${table} WHERE account_id = ?`,args:[id]})),
+    ...['market_ad_transactions','market_ad_offers','market_ad_daily','market_purchases','market_inventory','market_cosmetic_equipped','market_cosmetic_purchases','market_cosmetic_inventory'].map(table=>({sql:`DELETE FROM ${table} WHERE account_id = ?`,args:[id]})),
     {sql:'DELETE FROM sessions WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM admins WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM managers WHERE account_id = ?',args:[id]},

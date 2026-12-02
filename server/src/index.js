@@ -118,6 +118,8 @@ io.on('connection', (socket) => {
   on('market_catalog', (d) => market?.catalog(d.token) ?? walletUnavailable);
   on('market_inventory', (d) => market?.inventory(d.token) ?? walletUnavailable);
   on('market_buy_emoji', (d) => market?.buy(d.token,d) ?? walletUnavailable);
+  on('market_buy_cosmetic', (d) => market?.buyCosmetic(d.token,d) ?? walletUnavailable);
+  on('market_equip_cosmetic', (d) => market?.equipCosmetic(d.token,d) ?? walletUnavailable);
   on('market_ad_offer', (d) => market?.offer(d.token,d) ?? walletUnavailable);
   on('market_ad_status', (d) => market?.status(d.token,d.offerId) ?? walletUnavailable);
   on('market_ad_cancel', (d) => market?.cancel(d.token,d.offerId) ?? walletUnavailable);
@@ -141,7 +143,7 @@ io.on('connection', (socket) => {
   on('management_reports', (d) => safety?.reports(d.token,d.status) ?? walletUnavailable);
   on('management_report_resolve', (d) => safety?.resolve(d.token,d) ?? walletUnavailable);
 
-  on('admin_lookup', (d) => wallet?.adminLookup(d.token, d.email) ?? walletUnavailable);
+  on('admin_lookup', (d) => wallet?.adminLookup(d.token, d.query ?? d.playerCode ?? d.email) ?? walletUnavailable);
   on('admin_adjust', (d) => wallet?.adminAdjust(d.token, d) ?? walletUnavailable);
 
   on('friends_list', (d) => manager.listFriends(d));

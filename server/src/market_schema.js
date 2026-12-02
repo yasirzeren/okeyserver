@@ -31,4 +31,21 @@ module.exports = `
     id TEXT PRIMARY KEY, offer_id TEXT NOT NULL UNIQUE REFERENCES market_ad_offers(id) ON DELETE CASCADE,
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, created BIGINT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS market_cosmetic_inventory (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL, created BIGINT NOT NULL,
+    PRIMARY KEY(account_id, item_id)
+  );
+  CREATE TABLE IF NOT EXISTS market_cosmetic_purchases (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL, item_id TEXT NOT NULL,
+    price INTEGER NOT NULL, created BIGINT NOT NULL,
+    PRIMARY KEY(account_id, request_id)
+  );
+  CREATE TABLE IF NOT EXISTS market_cosmetic_equipped (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    category TEXT NOT NULL CHECK(category IN ('theme','home','tile','rack','frame','finish')),
+    item_id TEXT NOT NULL, updated BIGINT NOT NULL,
+    PRIMARY KEY(account_id, category)
+  );
 `;

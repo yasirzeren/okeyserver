@@ -114,18 +114,44 @@ class Wallet {
     return true;
   }
 
-  adminLookup(token, email) {
+  adminLookup(token, query) {
     if (!this.isAdmin(this.authenticate(token))) return fail('Yönetici yetkisi gerekli.');
-    if (typeof email !== 'string' || email.length > 254) return fail('Geçerli bir e-posta gir.');
-    const target = this.db.prepare('SELECT id, name, carrots FROM accounts WHERE email = ?')
-      .get(email.trim().toLowerCase());
-    return target ? { ok: true, target } : fail('Oyuncu bulunamadı.');
+    if (typeof query !== 'string' || !query.trim() || query.length > 254) {
+      return fail('E-posta veya oyuncu kimliği gir.');
+    }
+    const trimmed = query.trim();
+    const row = this.db.prepare(`
+      SELECT a.id, a.name, a.email, a.carrots, p.code AS playerCode
+      FROM accounts a
+      LEFT JOIN player_codes p ON p.account_id = a.id
+      WHERE a.email = ? OR p.code = ?
+    `).get(trimmed.toLowerCase(), trimmed);
+    if (!row) return fail('Oyuncu bulunamadı.');
+    const full = this.profile(row.id);
+    return {
+      ok: true,
+      target: {
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        carrots: Number(row.carrots),
+        playerCode: row.playerCode || full?.playerCode || null,
+      },
+    };
   }
 
-  adminAdjust(token, { accountId, amount, reason, requestId }) {
+  adminAdjust(token, { accountId, playerCode, amount, reason, requestId }) {
     const admin = this.authenticate(token);
     if (!this.isAdmin(admin)) return fail('Yönetici yetkisi gerekli.');
-    if (typeof accountId !== 'string' || accountId.length !== 36 ||
+    const rawCode = typeof playerCode === 'string' && playerCode.trim()
+      ? playerCode.trim()
+      : (typeof accountId === 'string' && /^\d{8}$/.test(accountId.trim()) ? accountId.trim() : null);
+    let resolvedId = typeof accountId === 'string' && accountId.length === 36 ? accountId : null;
+    if (!resolvedId && rawCode && /^\d{8}$/.test(rawCode)) {
+      resolvedId = this.db.prepare('SELECT account_id FROM player_codes WHERE code = ?').get(rawCode)?.account_id ?? null;
+      if (!resolvedId) return fail('Oyuncu bulunamadı.');
+    }
+    if (typeof resolvedId !== 'string' || resolvedId.length !== 36 ||
         !Number.isSafeInteger(amount) || amount === 0 ||
         typeof reason !== 'string' || !reason.trim() || reason.length > 180 ||
         typeof requestId !== 'string' || !/^[0-9a-f]{32}$/.test(requestId)) {
@@ -133,14 +159,14 @@ class Wallet {
     }
     reason = reason.trim();
     return this.transaction(() => {
-      const target = this.profile(accountId);
-      if (!target || this.db.prepare("SELECT 1 FROM account_controls WHERE account_id = ? AND status = 'deleted'").get(accountId)) return fail('Oyuncu bulunamadı.');
+      const target = this.profile(resolvedId);
+      if (!target || this.db.prepare("SELECT 1 FROM account_controls WHERE account_id = ? AND status = 'deleted'").get(resolvedId)) return fail('Oyuncu bulunamadı.');
       if (!this.isAdmin(this.authenticate(token))) return fail('Admin yetkisi gerekli.');
       const previous = this.db.prepare(
         'SELECT account_id, amount, reason FROM admin_adjustments WHERE admin_id = ? AND request_id = ?'
       ).get(admin, requestId);
       if (previous) {
-        if (previous.account_id !== accountId || previous.amount !== amount || previous.reason !== reason) {
+        if (previous.account_id !== resolvedId || previous.amount !== amount || previous.reason !== reason) {
           return fail('Bu işlem kimliği daha önce kullanıldı.');
         }
         return { ok: true, target };
@@ -149,9 +175,9 @@ class Wallet {
         return fail('Bu değişiklik geçerli bir bakiye bırakmıyor.');
       }
       this.db.prepare('INSERT INTO admin_adjustments VALUES (?, ?, ?, ?, ?, ?)')
-        .run(admin, requestId, accountId, amount, reason, Date.now());
-      this.credit(accountId, `admin:${admin}:${requestId}`, amount, `Yönetici: ${reason}`);
-      return { ok: true, target: this.profile(accountId) };
+        .run(admin, requestId, resolvedId, amount, reason, Date.now());
+      this.credit(resolvedId, `admin:${admin}:${requestId}`, amount, `Yönetici: ${reason}`);
+      return { ok: true, target: this.profile(resolvedId) };
     });
   }
 
