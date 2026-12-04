@@ -12,12 +12,20 @@ test('public privacy and deletion describe retained pseudonymous ledger accurate
 });
 test('inappropriate room names are rejected before any room or wallet hold exists', async (t) => {
   const manager = new RoomManager({ to: () => ({ emit() {} }) }, {
-    authenticate: async () => 'user', profile: async () => ({ id: 'user', name: 'Oyuncu', carrots: 1000 }),
-    hold: async () => { throw Error('Must not debit'); }, settle: async () => true,
+    authenticate: async () => 'user', profile: async () => ({ id: 'user', name: 'Oyuncu', carrots: 10000 }),
+    hold: async () => { throw Error('Must not debit'); },
+    holdRoomFee: async () => { throw Error('Must not debit room fee'); },
+    settle: async () => true,
   });
   t.after(() => clearInterval(manager.sweeper));
-  const reply = await manager.createRoom({ id:'socket', data:{} }, { accountToken:'token', roomName:'siktir', password:'password' });
+  const reply = await manager.createRoom({ id:'socket', data:{} }, { accountToken:'token', roomName:'siktir' });
   assert.equal(reply.ok, false);
   assert.match(reply.message, /topluluk/);
+  assert.equal(manager.rooms.size, 0);
+  const friendReply = await manager.createRoom({ id:'socket2', data:{} }, {
+    accountToken:'token', roomName:'siktir', friendsRoom: true, password: 'password',
+  });
+  assert.equal(friendReply.ok, false);
+  assert.match(friendReply.message, /topluluk/);
   assert.equal(manager.rooms.size, 0);
 });

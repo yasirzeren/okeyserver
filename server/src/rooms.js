@@ -3,7 +3,17 @@ const crypto = require('crypto');
 const { Game } = require('./game');
 const bot = require('./bot');
 const { offensive } = require('./community_safety');
-const { DAY_MS, latestRewardTime } = require('./carrot_policy');
+const {
+  ROOM_COST,
+  MIN_STAKE,
+  STAKE_STEP,
+  POT_RAKE_PERCENT,
+  DAY_MS,
+  latestRewardTime,
+  minStakeForBalance,
+  maxStakeForBalance,
+  potPrize,
+} = require('./carrot_policy');
 const { emojiById } = require('./emoji_catalog');
 
 const INDICATOR_MS = 5000;
@@ -24,7 +34,9 @@ const ROUND_OPTIONS = [1, 2, 4, 8, 10, 12, 16, 18, 20];
 const ok = (message = '', extra = {}) => ({ ok: true, message, ...extra });
 const fail = (message) => ({ ok: false, message });
 const seatBalanceMessage = (stake, balance) =>
-  `Bu masaya oturmak için ${stake + stake / 20} 🥕 gerekiyor. Bakiyen ${balance} 🥕.`;
+  `Bu masaya oturmak için ${stake} 🥕 gerekiyor. Bakiyen ${balance} 🥕.`;
+const minStakeMessage = (minStake, balance) =>
+  `Bakiyene (${balance} 🥕) göre minimum ${minStake} 🥕 değerindeki masalara girebilirsin.`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function cleanText(s) {
@@ -200,8 +212,11 @@ class Room {
       hostSeat: this.hostSeat,
       mySeat: m.seat,
       settings: this.settings,
-      carrotEntry: this.stake + this.stake / 20,
-      carrotPrize: this.stake * 4,
+      friendsRoom: !!this.friendsRoom,
+      locked: Boolean(this.passwordDigest),
+      roomFee: this.friendsRoom ? ROOM_COST : 0,
+      carrotEntry: this.friendsRoom ? 0 : this.stake,
+      carrotPrize: this.friendsRoom ? 0 : potPrize(this.stake),
       started: this.started && !m.inLobby,
       waitingForLobby: this.started && !!m.inLobby,
       quickPlay: !!this.quickPlay,
@@ -327,39 +342,48 @@ class Room {
       return fail('Maçı başlatmak için dört oyuncu bağlı olmalı.');
     }
     const roster = [...this.members];
-    const payment = crypto.randomUUID();
+    let payment = null;
     // Eski istemcideki oda sahibinin Başlat eylemi de hazır onayıdır.
     if (!automatic) member.ready = true;
     this.starting = true;
     this.clearLobbyStart();
-    let entry;
-    try {
-      entry = await this.manager.wallet.hold(payment, roster.map((m) => m.accountId), this.stake);
-    } catch (error) {
-      if (!automatic) member.ready = false;
-      this.manager.settleWallet(payment);
-      throw error;
-    } finally {
-      this.starting = false;
-    }
-    if (!entry.ok) {
-      if (!automatic) member.ready = false;
-      for (const poor of entry.insufficient ?? []) {
-        const player = this.humans().find((m) => m.accountId === poor.id);
-        if (!player) continue;
-        this.emitTo(player, 'closed', { reason: seatBalanceMessage(this.stake, poor.balance) });
-        this.manager.removeMember(this, player);
+    if (!this.friendsRoom) {
+      payment = crypto.randomUUID();
+      let entry;
+      try {
+        entry = await this.manager.wallet.hold(
+          payment,
+          roster.map((m) => m.accountId),
+          this.stake,
+          { potRakePercent: POT_RAKE_PERCENT },
+        );
+      } catch (error) {
+        if (!automatic) member.ready = false;
+        this.manager.settleWallet(payment);
+        this.starting = false;
+        throw error;
       }
-      return fail(entry.message);
+      if (!entry.ok) {
+        this.starting = false;
+        if (!automatic) member.ready = false;
+        for (const poor of entry.insufficient ?? []) {
+          const player = this.humans().find((m) => m.accountId === poor.id);
+          if (!player) continue;
+          this.emitTo(player, 'closed', { reason: seatBalanceMessage(this.stake, poor.balance) });
+          this.manager.removeMember(this, player);
+        }
+        return fail(entry.message);
+      }
     }
+    this.starting = false;
     if (this.closed || this.hostSeat !== member.seat ||
         roster.some((m, i) => m !== this.members[i] || !m.connected ||
           (!deadlineReached && !m.ready))) {
       if (!automatic) member.ready = false;
-      this.manager.settleWallet(payment);
+      if (payment) this.manager.settleWallet(payment);
       return fail('Oyuncu durumu değişti. Ödeme iade ediliyor.');
     }
-    this.walletMatch = payment;
+    if (!this.friendsRoom) this.walletMatch = payment;
     const used = new Set(this.members.filter(Boolean).map((m) => m.name.toLowerCase()));
     const names = BOT_NAMES.filter((n) => !used.has(n.toLowerCase()));
     let extra = 1;
@@ -385,11 +409,15 @@ class Room {
     try {
       this.game.startRound();
     } catch (error) {
-      if (this.walletMatch) this.manager.settleWallet(this.walletMatch);
-      this.walletMatch = null;
+      if (!this.friendsRoom && this.walletMatch) this.manager.settleWallet(this.walletMatch);
+      if (!this.friendsRoom) this.walletMatch = null;
       this.game = null;
       this.started = false;
       throw error;
+    }
+    if (this.friendsRoom && this.walletMatch) {
+      this.manager.consumeRoomFee(this.walletMatch);
+      this.walletMatch = null;
     }
     this.onRoundStarted();
     this.broadcastRoom();
@@ -635,11 +663,22 @@ class RoomManager {
     this.tryWalletSettlement(id, entry);
   }
 
+  consumeRoomFee(id) {
+    if (!id || this.walletSettlements.has(id)) return;
+    const entry = { winners: [], consumeFee: true, running: false };
+    this.walletSettlements.set(id, entry);
+    this.tryWalletSettlement(id, entry);
+  }
+
   async tryWalletSettlement(id, entry) {
     if (entry.running) return;
     entry.running = true;
     try {
-      await this.wallet.settle(id, entry.winners);
+      if (entry.consumeFee && this.wallet?.consumeRoomFee) {
+        await this.wallet.consumeRoomFee(id);
+      } else {
+        await this.wallet.settle(id, entry.winners);
+      }
       this.walletSettlements.delete(id);
     } catch (error) {
       console.error('Wallet settlement:', error.code || error.name);
@@ -680,10 +719,15 @@ class RoomManager {
     return ok('', { rooms: [...this.rooms.values()]
       .filter((r) => !r.quickPlay && !r.started && !r.closed && r.connectedHumans().length > 0)
       .map((r) => ({ code: r.code, name: r.name,
-        count: r.members.filter(Boolean).length, locked: true,
+        count: r.members.filter(Boolean).length,
+        locked: Boolean(r.passwordDigest),
+        friendsRoom: !!r.friendsRoom,
         assisted: r.settings.assisted, folding: r.settings.folding,
         totalRounds: r.settings.totalRounds,
-        carrotEntry: r.stake + r.stake / 20, carrotPrize: r.stake * 4 })) });
+        turnSeconds: r.settings.turnSeconds,
+        stake: r.stake,
+        carrotEntry: r.friendsRoom ? 0 : r.stake,
+        carrotPrize: r.friendsRoom ? 0 : potPrize(r.stake) })) });
   }
 
   async createRoom(socket, d) {
@@ -694,17 +738,46 @@ class RoomManager {
     if (this.ctx(socket)) return fail('Zaten bir odadasın.');
     if (this.rooms.size >= MAX_ROOMS) return fail('Sunucu dolu, daha sonra tekrar dene.');
     if (!account) return fail('Online oynamak için hesabına giriş yap.');
-    const stake = d.stake ?? 100;
-    if (!Number.isInteger(stake) || stake < 100 || stake > 10000 || stake % 100 !== 0) {
-      return fail('100 ile 10.000 arasında, 100’ün katı bir tutar gir.');
+    const friendsRoom = d.friendsRoom === true;
+    const rawPassword = typeof d.password === 'string' ? d.password.trim() : '';
+    if (!friendsRoom && rawPassword.length > 0) {
+      return fail('Online oyna odalarında şifreli oda oluşturulamaz.');
+    }
+    if (friendsRoom && rawPassword.length > 0 && !this.validPassword(d.password)) {
+      return fail('Oda şifresi 4–64 karakter olmalı.');
     }
     const roomName = cleanName(d.roomName, 24, 'Oda');
     if (offensive(roomName)) return fail('Oda adı topluluk kurallarına uygun değil.');
-    if (!this.validPassword(d.password)) return fail('Oda şifresi 4–64 karakter olmalı.');
+    if (friendsRoom) {
+      return this.queueRoomCreation(() => {
+        const room = new Room(this, this.newCode(), roomName, normalizeSettings(d.settings));
+        room.friendsRoom = true;
+        room.stake = 0;
+        if (rawPassword.length > 0) {
+          room.passwordKey = crypto.randomBytes(32);
+          room.passwordDigest = this.passwordDigest(room, rawPassword);
+        }
+        return this.openFriendsRoom(socket, room, account);
+      });
+    }
+    if (account.carrots < MIN_STAKE) {
+      return fail(seatBalanceMessage(MIN_STAKE, account.carrots));
+    }
+    const minStake = minStakeForBalance(account.carrots);
+    const maxStake = maxStakeForBalance(account.carrots);
+    const stake = d.stake == null ? minStake : d.stake;
+    if (!Number.isSafeInteger(stake) || stake < MIN_STAKE || stake % STAKE_STEP !== 0) {
+      return fail(`En az ${MIN_STAKE} 🥕 ve ${STAKE_STEP}’ün katı bir tutar gir.`);
+    }
+    if (stake < minStake) {
+      return fail(minStakeMessage(minStake, account.carrots));
+    }
+    if (stake > maxStake) {
+      return fail(seatBalanceMessage(stake, account.carrots));
+    }
     return this.queueRoomCreation(() => {
       const room = new Room(this, this.newCode(), roomName, normalizeSettings(d.settings));
-      room.passwordKey = crypto.randomBytes(32);
-      room.passwordDigest = this.passwordDigest(room, d.password);
+      room.friendsRoom = false;
       room.stake = stake;
       return this.openPaidRoom(socket, room, account);
     });
@@ -716,11 +789,29 @@ class RoomManager {
     return task;
   }
 
+  async openFriendsRoom(socket, room, account) {
+    if (socket.connected === false || this.ctx(socket)) return fail('Bağlantı veya oda durumu değişti.');
+    if (this.rooms.size >= MAX_ROOMS) return fail('Sunucu dolu, daha sonra tekrar dene.');
+    const payment = crypto.randomUUID();
+    const held = this.wallet?.holdRoomFee
+      ? await this.wallet.holdRoomFee(payment, account.id)
+      : { ok: true };
+    if (!held.ok) return held;
+    if (socket.connected === false || this.ctx(socket) || this.rooms.size >= MAX_ROOMS) {
+      this.settleWallet(payment);
+      return fail('Bağlantı veya oda durumu değişti.');
+    }
+    room.walletMatch = payment;
+    return this.addToRoom(socket, room, account);
+  }
+
   async openPaidRoom(socket, room, account) {
     if (socket.connected === false || this.ctx(socket)) return fail('Bağlantı veya oda durumu değişti.');
     if (this.rooms.size >= MAX_ROOMS) return fail('Sunucu dolu, daha sonra tekrar dene.');
     const balance = (await this.wallet.profile(account.id))?.carrots ?? 0;
-    if (balance < room.stake + room.stake / 20) return fail(seatBalanceMessage(room.stake, balance));
+    if (balance < room.stake) return fail(seatBalanceMessage(room.stake, balance));
+    const minStake = minStakeForBalance(balance);
+    if (room.stake < minStake) return fail(minStakeMessage(minStake, balance));
     if (socket.connected === false || this.ctx(socket)) return fail('Bağlantı veya oda durumu değişti.');
     return this.addToRoom(socket, room, account);
   }
@@ -738,6 +829,10 @@ class RoomManager {
     if (socket.connected === false) return fail('Bağlantı koptu.');
     if (this.ctx(socket)) return fail('Zaten bir odadasın.');
     if (!account) return fail('Hızlı Oyna için hesabına giriş yap.');
+    if (account.carrots < MIN_STAKE) {
+      return fail(seatBalanceMessage(MIN_STAKE, account.carrots));
+    }
+    const minStake = minStakeForBalance(account.carrots);
     return this.queueRoomCreation(() => {
       if (socket.connected === false || this.ctx(socket)) return fail('Bağlantı veya oda durumu değişti.');
       const quickRooms = [...this.rooms.values()].filter((room) => room.quickPlay && !room.closed);
@@ -745,14 +840,15 @@ class RoomManager {
         return fail('Bu hesap zaten bir hızlı oyun odasında.');
       }
       const room = quickRooms.find((r) => !r.started && !r.starting &&
-        r.members.includes(null) && r.connectedHumans().length > 0);
+        r.members.includes(null) && r.connectedHumans().length > 0 &&
+        r.stake >= minStake && account.carrots >= r.stake);
       if (room) {
-        if (account.carrots < room.stake + room.stake / 20) return fail(seatBalanceMessage(room.stake, account.carrots));
         return this.addToRoom(socket, room, account);
       }
       const created = new Room(this, this.newCode(), 'Hızlı Oyun', normalizeSettings({}));
       created.quickPlay = true;
-      created.stake = 100;
+      created.friendsRoom = false;
+      created.stake = minStake;
       return this.openPaidRoom(socket, created, account);
     });
   }
@@ -786,7 +882,8 @@ class RoomManager {
           room.inviteKey !== invite.roomKey || !friends.has(invite.sender) ||
           !room.humans().some((m) => m.accountId === invite.sender && m.connected)) return [];
       return [{ id: invite.id, name: invite.name, code: room.code,
-        roomName: room.name, entry: room.stake + room.stake / 20 }];
+        roomName: room.name, friendsRoom: !!room.friendsRoom,
+        entry: room.friendsRoom ? 0 : room.stake }];
     });
     return result;
   }
@@ -797,11 +894,25 @@ class RoomManager {
     if (!sender) return fail('Hesabına giriş yap.');
     const room = this.rooms.get(cleanText(d.code).toUpperCase());
     if (!room || room.closed || room.quickPlay || room.started || room.starting ||
-        !room.humans().some((m) => m.accountId === sender && m.connected)) {
+        !room.humans().some((m) => m.accountId === sender)) {
       return fail('Davet göndermek için açık bir odanın lobisinde olmalısın.');
     }
     if (!room.members.includes(null)) return fail('Odada boş koltuk yok.');
-    return this.social.invite(sender, d.target, room);
+    const invited = await this.social.invite(sender, d.target, room);
+    if (invited.ok && typeof this.io?.of === 'function') {
+      const senderMember = room.humans().find((m) => m.accountId === sender);
+      const payload = {
+        senderName: senderMember?.name || 'Arkadaşın',
+        code: room.code,
+        roomName: room.name,
+        friendsRoom: !!room.friendsRoom,
+        entry: room.friendsRoom ? 0 : room.stake,
+      };
+      for (const peer of this.io.of('/').sockets?.values?.() ?? []) {
+        if (peer.data?.accountId === d.target) peer.emit('friend_invite', payload);
+      }
+    }
+    return invited;
   }
 
   async joinInvite(socket, d) {
@@ -820,7 +931,11 @@ class RoomManager {
     }
     if (socket.connected === false || this.ctx(socket)) return fail('Bağlantını ve mevcut odanı kontrol et.');
     if (room.humans().some((m) => m.accountId === account.id)) return fail('Bu hesap zaten odada.');
-    if (account.carrots < room.stake + room.stake / 20) return fail(seatBalanceMessage(room.stake, account.carrots));
+    if (!room.friendsRoom) {
+      if (account.carrots < room.stake) return fail(seatBalanceMessage(room.stake, account.carrots));
+      const minStake = minStakeForBalance(account.carrots);
+      if (room.stake < minStake) return fail(minStakeMessage(minStake, account.carrots));
+    }
     return this.addToRoom(socket, room, account);
   }
 
@@ -829,9 +944,12 @@ class RoomManager {
     const code = cleanText(d.code).toUpperCase();
     const room = this.rooms.get(code);
     if (!room || room.quickPlay) return fail('Oda bulunamadı.');
-    if (!this.validPassword(d.password) ||
-        !crypto.timingSafeEqual(room.passwordDigest, this.passwordDigest(room, d.password))) {
-      return fail('Oda şifresi yanlış.');
+    if (room.passwordDigest) {
+      const pass = typeof d.password === 'string' ? d.password.trim() : '';
+      if (!this.validPassword(pass) ||
+          !crypto.timingSafeEqual(room.passwordDigest, this.passwordDigest(room, pass))) {
+        return fail('Oda şifresi yanlış.');
+      }
     }
     if (room.started) return fail('Oyun başlamış, odaya katılamazsın.');
     const account = await this.accountFor(d.accountToken);
@@ -840,7 +958,11 @@ class RoomManager {
     if (this.ctx(socket)) return fail('Zaten bir odadasın.');
     if (room.closed || room.started || room.starting) return fail('Oda artık katılıma açık değil.');
     if (!account) return fail('Online oynamak için hesabına giriş yap.');
-    if (account.carrots < room.stake + room.stake / 20) return fail(seatBalanceMessage(room.stake, account.carrots));
+    if (!room.friendsRoom) {
+      if (account.carrots < room.stake) return fail(seatBalanceMessage(room.stake, account.carrots));
+      const minStake = minStakeForBalance(account.carrots);
+      if (room.stake < minStake) return fail(minStakeMessage(minStake, account.carrots));
+    }
     if (room.humans().some((m) => m.accountId === accountId)) {
       return fail('Bu hesap zaten odada.');
     }
@@ -898,8 +1020,12 @@ class RoomManager {
     }
     if (seat === member.seat) return ok();
     if (room.members[seat]) return fail('Bu koltuk dolu.');
-    const balance = (await this.wallet.profile(member.accountId))?.carrots ?? 0;
-    if (balance < room.stake + room.stake / 20) return fail(seatBalanceMessage(room.stake, balance));
+    if (!room.friendsRoom) {
+      const balance = (await this.wallet.profile(member.accountId))?.carrots ?? 0;
+      if (balance < room.stake) return fail(seatBalanceMessage(room.stake, balance));
+      const minStake = minStakeForBalance(balance);
+      if (room.stake < minStake) return fail(minStakeMessage(minStake, balance));
+    }
     if (this.ctx(socket)?.member !== member || room.started || room.starting ||
         room.members[seat]) return fail('Koltuk durumu değişti.');
 

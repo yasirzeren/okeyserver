@@ -14,9 +14,9 @@ test('emoji reactions validate ownership, target and current socket, broadcast s
   try {
     const user = wallet.register({ email: 'sender@example.test', name: 'Sender', password: 'fixture-pass-2026' });
     const target = wallet.register({ email: 'target@example.test', name: 'Target', password: 'fixture-pass-2026' });
-    const created = await manager.createRoom(socket, { password: 'room-pass', accountToken: user.token });
+    const created = await manager.createRoom(socket, { accountToken: user.token });
     assert.equal(created.ok, true);
-    assert.equal((await manager.joinRoom(other, { code: created.code, password: 'room-pass', accountToken: target.token })).ok, true);
+    assert.equal((await manager.joinRoom(other, { code: created.code, accountToken: target.token })).ok, true);
     const room = manager.rooms.get(created.code), member = manager.ctx(socket).member;
     assert.equal((await manager.sendEmoji(socket, { emojiId: 'bunny_face', targetSeat: 1 })).ok, false);
     assert.equal((await market.buy(user.token, { emojiId: 'bunny_face', requestId: 'reaction_purchase_01' })).ok, true);

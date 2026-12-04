@@ -860,13 +860,21 @@ class Game {
       this.sideTakenUsed = false;
     }
 
-    // İşlek taş atma cezası (son taşla bitirirken uygulanmaz).
-    const wp = this.settings.workablePenalty;
-    if (wp > 0 && pl.hand.length > 1 && this.isWorkable(id)) {
-      pl.score += wp;
-      this.penalties.push({ round: this.round, player: p, type: 'İşlek taş', points: wp });
-      this.say(`${pl.name} işlek taş attı: +${wp} ceza puanı.`);
-      extra += ` İşlek taş cezası: +${wp}.`;
+    // Okey atma cezası ve işlek taş atma cezası (son taşla bitirirken uygulanmaz).
+    if (pl.hand.length > 1 && R.isWild(this.okey, id)) {
+      const op = 101;
+      pl.score += op;
+      this.penalties.push({ round: this.round, player: p, type: 'Okey atma', points: op });
+      this.say(`${pl.name} okey attı: +${op} ceza puanı.`);
+      extra += ` Okey atma cezası: +${op}.`;
+    } else {
+      const wp = this.settings.workablePenalty;
+      if (wp > 0 && pl.hand.length > 1 && this.isWorkable(id)) {
+        pl.score += wp;
+        this.penalties.push({ round: this.round, player: p, type: 'İşlek taş', points: wp });
+        this.say(`${pl.name} işlek taş attı: +${wp} ceza puanı.`);
+        extra += ` İşlek taş cezası: +${wp}.`;
+      }
     }
 
     this.sideTaken = null;

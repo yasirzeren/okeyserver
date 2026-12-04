@@ -54,7 +54,7 @@ class Social {
       WHERE f.a = ? OR f.b = ? ORDER BY p.name, p.id`, id, id, id);
     await this.db.run('DELETE FROM friend_invites WHERE expires <= ?', Date.now());
     const invites = await this.db.all(`
-      SELECT i.id, i.sender, p.name, i.room_code AS code, i.room_key AS roomKey, i.expires
+      SELECT i.id, i.sender, p.name, i.room_code AS code, i.room_key AS "roomKey", i.expires
       FROM friend_invites i JOIN accounts p ON p.id = i.sender
       WHERE i.receiver = ? ORDER BY i.expires DESC LIMIT 30`, id);
     return ok('', {

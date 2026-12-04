@@ -34,7 +34,7 @@ test('friend requests need recipient approval and invitations enforce room and a
     assert.equal(JSON.stringify(list).includes('@example.test'), false);
 
     const created = await manager.createRoom(host, {
-      accountToken: a.token, password: 'private-room', roomName: 'Friends', settings: {},
+      accountToken: a.token, roomName: 'Friends', settings: {},
     });
     assert.equal(created.ok, true);
     const room = manager.rooms.get(created.code);
@@ -53,7 +53,7 @@ test('friend requests need recipient approval and invitations enforce room and a
     assert.equal(wallet.profile(b.profile.id).carrots, 1000);
     for (const [user, id] of [[c, 'c'], [d, 'd']]) {
       assert.equal((await manager.joinRoom(socket(id), {
-        accountToken: user.token, code: room.code, password: 'private-room',
+        accountToken: user.token, code: room.code,
       })).ok, true);
     }
     await social.request(a.token, e.profile.id);
@@ -101,8 +101,59 @@ test('friend persistence uses PostgreSQL and survives service reconstruction', a
     await restored.initialize();
     assert.equal((await restored.list(b.token)).friends[0].id, a.profile.id);
     assert.equal((await wallet.profile(b.profile.id)).playerCode, b.profile.playerCode);
-    assert.equal((await restored.invite(a.profile.id, b.profile.id, {code:'ABCDE', inviteKey:'one'})).ok, true);
-    assert.equal((await restored.list(b.token)).invites.length, 1);
+
+    const emitted = [];
+    const targetPeer = {
+      id: 'peer-b',
+      data: { accountId: b.profile.id },
+      emit: (ev, data) => emitted.push({ ev, data }),
+    };
+    const socketsMap = new Map([[targetPeer.id, targetPeer]]);
+    const io = {
+      to: () => ({ emit() {} }),
+      of: () => ({ sockets: socketsMap }),
+    };
+    const manager = new RoomManager(io, wallet);
+    manager.social = restored;
+    try {
+      await wallet.credit(wallet.db, a.profile.id, 'friends-host-grant', 4000, 'Test');
+      const hostSocket = { id: 'host-a', data: {}, connected: true };
+      const created = await manager.createRoom(hostSocket, {
+        accountToken: a.token,
+        friendsRoom: true,
+        password: 'secret',
+        roomName: 'Dostlar',
+      });
+      assert.equal(created.ok, true);
+      const invited = await manager.inviteFriend({
+        token: a.token,
+        code: created.code,
+        target: b.profile.id,
+      });
+      assert.equal(invited.ok, true);
+      assert.equal(emitted.length, 1);
+      assert.equal(emitted[0].ev, 'friend_invite');
+      assert.equal(emitted[0].data.code, created.code);
+      assert.equal(emitted[0].data.friendsRoom, true);
+      assert.equal(emitted[0].data.entry, 0);
+
+      const friendsList = await manager.listFriends({ token: b.token });
+      assert.equal(friendsList.ok, true);
+      assert.equal(friendsList.invites.length, 1);
+      assert.equal(friendsList.invites[0].code, created.code);
+      assert.equal(friendsList.invites[0].friendsRoom, true);
+      assert.equal(friendsList.invites[0].entry, 0);
+
+      const guestSocket = { id: 'guest-b', data: {}, connected: true };
+      const joined = await manager.joinInvite(guestSocket, {
+        accountToken: b.token,
+        id: friendsList.invites[0].id,
+      });
+      assert.equal(joined.ok, true);
+    } finally {
+      clearInterval(manager.sweeper);
+      for (const room of manager.rooms.values()) room.clearTimer();
+    }
   } finally {
     await database.close();
   }

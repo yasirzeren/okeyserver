@@ -35,9 +35,9 @@ async function fixture(pg) {
     users.push(await wallet.register({ email: `safety${seat}@example.test`, name: `Player ${seat}`, password: 'fixture-secret-23' }));
     sockets.push({ id: 'socket-' + seat, data: {} }); socketMap.set(sockets[seat].id, sockets[seat]);
   }
-  const created = await manager.createRoom(sockets[0], { accountToken: users[0].token, password: 'test-pass' });
+  const created = await manager.createRoom(sockets[0], { accountToken: users[0].token });
   for (let seat = 1; seat < 3; seat++) assert.equal((await manager.joinRoom(sockets[seat], {
-    accountToken: users[seat].token, code: created.code, password: 'test-pass' })).ok, true);
+    accountToken: users[seat].token, code: created.code })).ok, true);
   const room = manager.rooms.get(created.code), db = manager.market.db;
   await db.run('INSERT INTO managers VALUES (1, ?)', users[0].profile.id);
   return { wallet, manager, safety, management, users, sockets, room, db, sent,
@@ -73,7 +73,7 @@ for (const pg of [false, true]) test(`${pg ? 'PostgreSQL' : 'SQLite'} community:
     assert.equal((await safety.report(sockets[2], { ...report, token }, 'chat')).ok, false);
     assert.equal((await safety.report(sockets[2], { ...report, messageId: randomUUID() }, 'chat')).ok, false);
     const outsider = await wallet.register({ email: 'outside@example.test', name: 'Outside', password: 'fixture-secret-23' });
-    const outsideRoom = await manager.createRoom({ id: 'outside-socket', data: {} }, { accountToken: outsider.token, password: 'test-pass' });
+    const outsideRoom = await manager.createRoom({ id: 'outside-socket', data: {} }, { accountToken: outsider.token });
     const outsideMessage = { id: randomUUID(), senderAccountId: outsider.profile.id, seat: 0, author: 'Outside', text: 'Other room message', time: Date.now() };
     manager.rooms.get(outsideRoom.code).pushChat(outsideMessage);
     assert.equal((await safety.report(sockets[2], { ...report, messageId: outsideMessage.id }, 'chat')).ok, false);

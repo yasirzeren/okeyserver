@@ -29,7 +29,7 @@ function setup() {
 async function fillRoom(mgr, code) {
   const extras = [sock('extra-c'), sock('extra-d')];
   for (const extra of extras) {
-    assert.equal((await mgr.joinRoom(extra, { code, accountToken: extra.id, password: 'test-pass' })).ok, true);
+    assert.equal((await mgr.joinRoom(extra, { code, accountToken: extra.id })).ok, true);
     mgr.setReady(extra, { ready: true });
   }
   return extras;
@@ -38,8 +38,8 @@ async function fillRoom(mgr, code) {
 async function startedRoom(mgr, settings = { indicatorRule: false }) {
   const a = sock('a');
   const b = sock('b');
-  const r = await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'O', settings });
-  const j = await mgr.joinRoom(b, { accountToken: 'b', password: 'test-pass', playerName: 'Veli', code: r.code });
+  const r = await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'O', settings });
+  const j = await mgr.joinRoom(b, { accountToken: 'b', playerName: 'Veli', code: r.code });
   mgr.setReady(b, { ready: true });
   const extras = await fillRoom(mgr, r.code);
   await mgr.startGame(a);
@@ -49,13 +49,13 @@ async function startedRoom(mgr, settings = { indicatorRule: false }) {
 test('oda kurma ve kodla katılma', async () => {
   const { mgr } = setup();
   const a = sock('a');
-  const r = await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'Deneme', settings: {} });
+  const r = await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'Deneme', settings: {} });
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.code.length, 5);
-  const j = await mgr.joinRoom(sock('b'), { accountToken: 'b', password: 'test-pass', playerName: 'Veli', code: r.code.toLowerCase() });
+  const j = await mgr.joinRoom(sock('b'), { accountToken: 'b', playerName: 'Veli', code: r.code.toLowerCase() });
   assert.strictEqual(j.ok, true);
   assert.strictEqual(j.seat, 1);
-  assert.strictEqual((await mgr.joinRoom(sock('c'), { accountToken: 'c', password: 'test-pass', playerName: 'X', code: 'YOKYO' })).ok, false);
+  assert.strictEqual((await mgr.joinRoom(sock('c'), { accountToken: 'c', playerName: 'X', code: 'YOKYO' })).ok, false);
   clearInterval(mgr.sweeper);
 });
 
@@ -68,14 +68,14 @@ test('account names override client names and remain exact when several accounts
   });
   const host = sock('socket-a');
   const created = await mgr.createRoom(host, {
-    accountToken: 'a', password: 'test-pass', playerName: 'Counterfeit host',
+    accountToken: 'a', playerName: 'Counterfeit host',
     settings: { indicatorRule: false, turnSeconds: 0 },
   });
   assert.equal(created.ok, true);
   for (const id of ['b', 'c', 'd']) {
     const player = sock(`socket-${id}`);
     assert.equal((await mgr.joinRoom(player, {
-      code: created.code, accountToken: id, password: 'test-pass',
+      code: created.code, accountToken: id,
       playerName: `Counterfeit ${id}`,
     })).ok, true);
     mgr.setReady(player, { ready: true });
@@ -96,11 +96,11 @@ test('internal guest fallback ignores a supplied name while public rooms still r
     clearInterval(mgr.sweeper);
   });
   const created = await mgr.createRoom(sock('a'), {
-    accountToken: 'a', password: 'test-pass', settings: {},
+    accountToken: 'a', settings: {},
   });
   const room = mgr.rooms.get(created.code);
   assert.equal((await mgr.joinRoom(sock('anonymous'), {
-    code: created.code, password: 'test-pass', playerName: 'Counterfeit guest',
+    code: created.code, playerName: 'Counterfeit guest',
   })).ok, false);
   const fallback = mgr.addToRoom(sock('internal-guest'), room, null, 'Counterfeit guest');
   assert.equal(fallback.ok, true);
@@ -111,8 +111,8 @@ test('kuralları yalnızca oda sahibi değiştirir', async () => {
   const { mgr } = setup();
   const a = sock('a');
   const b = sock('b');
-  const r = await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'O', settings: {} });
-  await mgr.joinRoom(b, { accountToken: 'b', password: 'test-pass', playerName: 'Veli', code: r.code });
+  const r = await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'O', settings: {} });
+  await mgr.joinRoom(b, { accountToken: 'b', playerName: 'Veli', code: r.code });
   assert.strictEqual(mgr.updateSettings(b, { settings: { folding: true } }).ok, false);
   assert.strictEqual(
     mgr.updateSettings(a, { settings: { folding: true, totalRounds: 4, partnerFolding: false } }).ok,
@@ -129,8 +129,8 @@ test('oyunu yalnızca oda sahibi ve herkes hazırken başlatır, sonra kural de�
   const { mgr } = setup();
   const a = sock('a');
   const b = sock('b');
-  const r = await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'O', settings: { indicatorRule: false } });
-  await mgr.joinRoom(b, { accountToken: 'b', password: 'test-pass', playerName: 'Veli', code: r.code });
+  const r = await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'O', settings: { indicatorRule: false } });
+  await mgr.joinRoom(b, { accountToken: 'b', playerName: 'Veli', code: r.code });
   assert.strictEqual((await mgr.startGame(b)).ok, false);
   assert.strictEqual((await mgr.startGame(a)).ok, false);
   mgr.setReady(b, { ready: true });
@@ -140,7 +140,7 @@ test('oyunu yalnızca oda sahibi ve herkes hazırken başlatır, sonra kural de�
   assert.strictEqual(room.members.every(Boolean), true);
   assert.strictEqual(room.members.filter((m) => m.isBot).length, 0);
   assert.strictEqual(mgr.updateSettings(a, { settings: { folding: true } }).ok, false);
-  assert.strictEqual((await mgr.joinRoom(sock('c'), { accountToken: 'c', password: 'test-pass', playerName: 'Z', code: r.code })).ok, false);
+  assert.strictEqual((await mgr.joinRoom(sock('c'), { accountToken: 'c', playerName: 'Z', code: r.code })).ok, false);
   room.clearTimer();
   clearInterval(mgr.sweeper);
 });
@@ -252,8 +252,8 @@ test('resume cannot switch an active socket to another room', async () => {
   const { mgr } = setup();
   const a = sock('a');
   const b = sock('b');
-  const first = await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'Bir', settings: {} });
-  const second = await mgr.createRoom(b, { accountToken: 'b', password: 'test-pass', playerName: 'Veli', roomName: 'Iki', settings: {} });
+  const first = await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'Bir', settings: {} });
+  const second = await mgr.createRoom(b, { accountToken: 'b', playerName: 'Veli', roomName: 'Iki', settings: {} });
 
   const res = await mgr.resume(a, { token: second.token });
   assert.strictEqual(res.ok, false);
@@ -275,7 +275,7 @@ test('oyun sırasında ayrılan oyuncunun yerine bot geçer', async () => {
 test('sohbet: boş, uzun ve hızlı mesajlar reddedilir', async () => {
   const { io, mgr } = setup();
   const a = sock('a');
-  await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'O', settings: {} });
+  await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'O', settings: {} });
   assert.strictEqual(mgr.chat(a, { text: '   ' }).ok, false);
   assert.strictEqual(mgr.chat(a, { text: 'x'.repeat(121) }).ok, false);
   assert.strictEqual(mgr.chat(a, { text: 'merhaba' }).ok, true);
@@ -313,19 +313,32 @@ test('ayarlar sabit ceza ve çift kurallarını korur', async () => {
     workablePenalty: 202,
   }).workablePenalty, 101);
 });
-test('public directory exposes waiting room metadata without private state', async () => {
+test('public directory exposes waiting room metadata including friends rooms without private state', async () => {
   const { mgr } = setup();
+  mgr.wallet.holdRoomFee = async () => ({ ok: true });
   const a = sock('directory-a');
-  const created = await mgr.createRoom(a, { accountToken: 'a', password: 'test-pass', playerName: 'Ali', roomName: 'Public', settings: {} });
+  const f = sock('directory-f');
+  const created = await mgr.createRoom(a, { accountToken: 'a', playerName: 'Ali', roomName: 'Public', settings: {} });
+  const friendRoom = await mgr.createRoom(f, { accountToken: 'f', friendsRoom: true, roomName: 'Friends', settings: {} });
   const listed = mgr.listRooms();
   assert.strictEqual(listed.ok, true);
-  assert.strictEqual(listed.rooms.length, 1);
-  assert.deepStrictEqual(Object.keys(listed.rooms[0]).sort(), ['assisted', 'carrotEntry', 'carrotPrize', 'code', 'count', 'folding', 'locked', 'name', 'totalRounds']);
-  assert.strictEqual(listed.rooms[0].code, created.code);
-  assert.strictEqual(listed.rooms[0].count, 1);
+  assert.strictEqual(listed.rooms.length, 2);
+  assert.deepStrictEqual(
+    Object.keys(listed.rooms[0]).sort(),
+    ['assisted', 'carrotEntry', 'carrotPrize', 'code', 'count', 'folding', 'friendsRoom', 'locked', 'name', 'stake', 'totalRounds', 'turnSeconds'],
+  );
+  const pub = listed.rooms.find((r) => r.code === created.code);
+  const fr = listed.rooms.find((r) => r.code === friendRoom.code);
+  assert.strictEqual(pub.friendsRoom, false);
+  assert.strictEqual(pub.locked, false);
+  assert.strictEqual(fr.friendsRoom, true);
+  assert.strictEqual(fr.carrotEntry, 0);
+  assert.strictEqual(fr.locked, false);
+  assert.strictEqual(pub.count, 1);
   assert.equal((await mgr.startGame(a)).ok, false);
-  assert.strictEqual(mgr.listRooms().rooms.length, 1);
+  assert.strictEqual(mgr.listRooms().rooms.length, 2);
   mgr.closeRoom(mgr.rooms.get(created.code), 'test');
+  mgr.closeRoom(mgr.rooms.get(friendRoom.code), 'test');
   clearInterval(mgr.sweeper);
 });
 
@@ -352,32 +365,49 @@ test('bot süresi ve bot sonrası oyuncunun süresi ilk durum paketinde görün�
     clearInterval(mgr.sweeper);
   }
 });
-test('manual rooms require a password and never disclose it', async (t) => {
+test('online rooms forbid passwords while friends rooms allow optional passwords and stranger fill-in', async (t) => {
   const { mgr, io } = setup();
+  mgr.wallet.holdRoomFee = async () => ({ ok: true });
   t.after(() => clearInterval(mgr.sweeper));
-  const host = sock('host');
-  assert.equal((await mgr.createRoom(host, {})).ok, false);
-  const created = await mgr.createRoom(host, { accountToken: 'host', password: 'secret-room' });
-  assert.equal(created.ok, true);
-  assert.equal((await mgr.joinRoom(sock('wrong'), { accountToken: 'wrong',
-    code: created.code, password: 'incorrect',
+  const onlineHost = sock('online-host');
+  assert.equal((await mgr.createRoom(onlineHost, { accountToken: 'online', password: 'secret-room' })).ok, false);
+
+  const lockedHost = sock('locked-host');
+  const locked = await mgr.createRoom(lockedHost, {
+    accountToken: 'locked', friendsRoom: true, password: 'secret-room',
+  });
+  assert.equal(locked.ok, true);
+  assert.equal((await mgr.joinRoom(sock('wrong'), {
+    accountToken: 'wrong', code: locked.code, password: 'incorrect',
   })).ok, false);
-  assert.equal((await mgr.joinRoom(sock('missing'), { code: created.code })).ok, false);
-  assert.equal((await mgr.joinRoom(sock('right'), { accountToken: 'right',
-    code: created.code, password: 'secret-room',
+  assert.equal((await mgr.joinRoom(sock('missing'), {
+    accountToken: 'missing', code: locked.code,
+  })).ok, false);
+  assert.equal((await mgr.joinRoom(sock('right'), {
+    accountToken: 'right', code: locked.code, password: 'secret-room',
   })).ok, true);
   assert.ok(!JSON.stringify(io.sent).includes('secret-room'));
+
+  const openHost = sock('open-host');
+  const open = await mgr.createRoom(openHost, { accountToken: 'open', friendsRoom: true });
+  assert.equal(open.ok, true);
+  const directory = mgr.listRooms().rooms;
+  assert.equal(directory.find((r) => r.code === locked.code).locked, true);
+  assert.equal(directory.find((r) => r.code === open.code).locked, false);
+  assert.equal((await mgr.joinRoom(sock('stranger'), {
+    accountToken: 'stranger', code: open.code,
+  })).ok, true);
 });
 
-test('quick play checks balance and atomically assigns available seats', async (t) => {
+test('quick play checks dynamic balance limits and atomically assigns available seats', async (t) => {
   const { mgr } = setup();
   t.after(() => clearInterval(mgr.sweeper));
   mgr.wallet.profile = async (token) => token && ({
-    id: token, name: token, carrots: token === 'poor' ? 104 : 1000,
+    id: token,
+    name: token,
+    carrots: token === 'poor' ? 90 : token === 'whale' ? 100000 : 1000,
   });
-  const manual = await mgr.createRoom(sock('manual'), {
-    password: 'secret-room', carrotEntry: true, accountToken: 'manual',
-  });
+  const manual = await mgr.createRoom(sock('manual'), { accountToken: 'manual' });
   assert.equal((await mgr.quickPlay(sock('guest'), {})).ok, false);
   assert.equal((await mgr.quickPlay(sock('poor'), { accountToken: 'poor' })).ok, false);
   const matches = await Promise.all(['a', 'b', 'c', 'd', 'e'].map((id) =>
@@ -387,6 +417,11 @@ test('quick play checks balance and atomically assigns available seats', async (
   assert.equal(new Set(matches.slice(0, 4).map((result) => result.seat)).size, 4);
   assert.notEqual(matches[0].code, manual.code);
   assert.notEqual(matches[4].code, matches[0].code);
+  // A 100,000-balance player cannot sit at a 200-stake room; opens at min 20,000 instead.
+  const whaleMatch = await mgr.quickPlay(sock('whale'), { accountToken: 'whale' });
+  assert.equal(whaleMatch.ok, true);
+  assert.notEqual(whaleMatch.code, matches[4].code);
+  assert.equal(mgr.rooms.get(whaleMatch.code).stake, 20000);
   assert.equal((await mgr.quickPlay(sock('e-other'), { accountToken: 'e' })).ok, false);
   assert.equal((await mgr.joinRoom(sock('direct'), { code: matches[0].code })).ok, false);
   assert.deepEqual(mgr.listRooms().rooms.map((room) => room.code), [manual.code]);
@@ -416,11 +451,10 @@ test('online odada hesap zorunludur ve dönüş aynı hesabı gerektirir', async
   t.after(() => clearInterval(mgr.sweeper));
   const host = sock('host');
   const guest = sock('guest');
-  const password = 'test-pass';
-  assert.match((await mgr.createRoom(host, { password })).message, /hesabına giriş/);
-  const created = await mgr.createRoom(host, { password, accountToken: 'host' });
+  assert.match((await mgr.createRoom(host, {})).message, /hesabına giriş/);
+  const created = await mgr.createRoom(host, { accountToken: 'host' });
   assert.equal(created.ok, true);
-  const join = { code: created.code, password };
+  const join = { code: created.code };
   assert.match((await mgr.joinRoom(guest, join)).message, /hesabına giriş/);
   const entered = await mgr.joinRoom(guest, { ...join, accountToken: 'guest' });
   assert.equal(entered.ok, true);

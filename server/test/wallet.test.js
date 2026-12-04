@@ -46,25 +46,26 @@ test('account balance survives restart and pending entries are refunded once', a
   }
 });
 
-test('online room rejects 104, charges four wallets once and pays team winnings', async () => {
+test('online room validates dynamic stake, takes 10% commission and pays team winnings; friends room charges flat 4000 fee', async () => {
   const wallet = new Wallet(':memory:');
   const manager = new RoomManager({ to: () => ({ emit() {} }) }, wallet);
   try {
     const sockets = [0, 1, 2, 3].map((i) => ({ id: String(i), data: {} }));
     const users = sockets.map((_, i) => wallet.register(credentials(i)));
     const settings = { partners: true, indicatorRule: false, totalRounds: 1 };
-    assert.equal((await manager.createRoom(sockets[0], { password: 'test-pass', carrotEntry: true })).ok, false);
-    const created = await manager.createRoom(sockets[0], { password: 'test-pass',
-      carrotEntry: true, accountToken: users[0].token, settings,
+    assert.equal((await manager.createRoom(sockets[0], { stake: 200 })).ok, false);
+    const created = await manager.createRoom(sockets[0], {
+      accountToken: users[0].token, settings,
     });
     const room = manager.rooms.get(created.code);
+    assert.equal(room.stake, 200);
     assert.equal(wallet.profile(users[0].profile.id).carrots, 1000);
-    assert.equal((await manager.joinRoom(sockets[1], { password: 'test-pass', code: created.code, accountToken: users[0].token })).ok, false);
+    assert.equal((await manager.joinRoom(sockets[1], { code: created.code, accountToken: users[0].token })).ok, false);
     wallet.credit(users[1].profile.id, 'test-poor', -896, 'Test');
-    assert.match((await manager.joinRoom(sockets[1], { password: 'test-pass', code: created.code, accountToken: users[1].token })).message, /105.*104/);
+    assert.match((await manager.joinRoom(sockets[1], { code: created.code, accountToken: users[1].token })).message, /200.*104/);
     wallet.credit(users[1].profile.id, 'test-restored', 896, 'Test');
     for (let i = 1; i < 4; i++) {
-      assert.equal((await manager.joinRoom(sockets[i], { password: 'test-pass', code: created.code, accountToken: users[i].token })).ok, true);
+      assert.equal((await manager.joinRoom(sockets[i], { code: created.code, accountToken: users[i].token })).ok, true);
       manager.setReady(sockets[i], { ready: true });
     }
     const balances = () => users.map((u) => wallet.profile(u.profile.id).carrots);
@@ -73,17 +74,58 @@ test('online room rejects 104, charges four wallets once and pays team winnings'
     assert.deepEqual(balances(), [1000, 104, 1000, 1000]);
     assert.equal(room.members[1], null);
     wallet.credit(users[1].profile.id, 'test-refunded', 896, 'Test');
-    assert.equal((await manager.joinRoom(sockets[1], { password: 'test-pass', code: created.code, accountToken: users[1].token })).ok, true);
+    assert.equal((await manager.joinRoom(sockets[1], { code: created.code, accountToken: users[1].token })).ok, true);
     manager.setReady(sockets[1], { ready: true });
     const starts = await Promise.all([manager.startGame(sockets[0]), manager.startGame(sockets[0])]);
     assert.equal(starts.filter((result) => result.ok).length, 1);
-    assert.deepEqual(balances(), [895, 895, 895, 895]);
+    assert.deepEqual(balances(), [800, 800, 800, 800]);
     room.game.phase = 'finished';
     [10, 50, 10, 50].forEach((score, seat) => { room.game.players[seat].score = score; });
     room.afterChange();
     room.afterChange();
     manager.closeRoom(room, 'Test completed.');
-    assert.deepEqual(balances(), [1095, 895, 1095, 895]);
+    // 4 * 200 = 800 pot, 10% rake => 720 prize split across 2 winning teammates (360 each).
+    assert.deepEqual(balances(), [1160, 800, 1160, 800]);
+
+    // 100,000 balance enforces 20,000 min and blocks >100,000 stake.
+    const whale = wallet.register(credentials(99));
+    wallet.credit(whale.profile.id, 'whale-grant', 99000, 'Grant');
+    const wsock = { id: 'whale', data: {} };
+    assert.equal((await manager.createRoom(wsock, { accountToken: whale.token, stake: 105000 })).ok, false);
+    assert.equal((await manager.createRoom(wsock, { accountToken: whale.token, stake: 19900 })).ok, false);
+    const wroom = await manager.createRoom(wsock, { accountToken: whale.token, stake: 20000 });
+    assert.equal(wroom.ok, true);
+    manager.closeRoom(manager.rooms.get(wroom.code), 'Test done');
+
+    // Friends room charges flat 4,000 fee to host on create, refunds if closed unstarted, consumes on start.
+    const host = users[0];
+    assert.equal((await manager.createRoom({ id: 'poor-f', data: {} }, {
+      accountToken: users[1].token, friendsRoom: true,
+    })).ok, false);
+    wallet.credit(host.profile.id, 'friends-host-fund', 4000, 'Grant'); // 1160 + 4000 = 5160
+    const fs0 = { id: 'fs0', data: {} };
+    const cancelled = await manager.createRoom(fs0, { accountToken: host.token, friendsRoom: true });
+    assert.equal(cancelled.ok, true);
+    assert.equal(wallet.profile(host.profile.id).carrots, 1160);
+    manager.closeRoom(manager.rooms.get(cancelled.code), 'Host left before start');
+    assert.equal(wallet.profile(host.profile.id).carrots, 5160);
+
+    const friends = await manager.createRoom(fs0, { accountToken: host.token, friendsRoom: true, settings });
+    assert.equal(friends.ok, true);
+    assert.equal(wallet.profile(host.profile.id).carrots, 1160);
+    const fRoom = manager.rooms.get(friends.code);
+    for (let i = 1; i < 4; i++) {
+      const s = { id: `f-guest-${i}`, data: {} };
+      assert.equal((await manager.joinRoom(s, { code: friends.code, accountToken: users[i].token })).ok, true);
+      manager.setReady(s, { ready: true });
+    }
+    assert.equal((await manager.startGame(fs0)).ok, true);
+    await new Promise((r) => setTimeout(r, 10));
+    fRoom.game.phase = 'finished';
+    [10, 50, 10, 50].forEach((score, seat) => { fRoom.game.players[seat].score = score; });
+    fRoom.afterChange();
+    manager.closeRoom(fRoom, 'Friends match finished');
+    assert.deepEqual(balances(), [1160, 800, 1160, 800]);
   } finally {
     for (const room of manager.rooms.values()) manager.closeRoom(room, 'Test completed.');
     clearInterval(manager.sweeper);

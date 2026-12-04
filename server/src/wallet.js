@@ -9,7 +9,7 @@ const STARTING_CARROTS = 1000;
 const ENTRY_CARROTS = 100;
 const TOKEN_LIFETIME = 30 * 86400 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
-const { ROOM_COST, DAILY_CARROTS, DAY_MS, latestRewardTime } = require('./carrot_policy');
+const { ROOM_COST, DAILY_CARROTS, DAY_MS, POT_RAKE_PERCENT, latestRewardTime } = require('./carrot_policy');
 const fail = (message) => ({ ok: false, message });
 
 class Wallet {
@@ -286,17 +286,56 @@ class Wallet {
       this.db.prepare('INSERT INTO daily_reward_state VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET last_cutoff = excluded.last_cutoff').run(latest);
     });
   }
-  hold(matchId, ids, stake = null) {
+  holdRoomFee(matchId, payerId) {
+    if (!payerId) return fail('Arkadaş odası açmak için hesabına giriş yap.');
+    return this.transaction(() => {
+      if (this.db.prepare('SELECT 1 FROM matches WHERE id = ?').get(matchId)) return fail('Oda zaten açıldı.');
+      const balance = this.profile(payerId)?.carrots ?? 0;
+      if (balance < ROOM_COST) {
+        return {
+          ...fail(`Arkadaş odası açmak için ${ROOM_COST} 🥕 gerekiyor. Bakiyen ${balance} 🥕.`),
+          insufficient: [{ id: payerId, balance }],
+        };
+      }
+      this.db.prepare("INSERT INTO matches VALUES (?, ?, 'held')").run(
+        matchId,
+        JSON.stringify({ payer: payerId, fee: ROOM_COST, mode: 'room_fee' }),
+      );
+      this.credit(payerId, `entry:${matchId}`, -ROOM_COST, 'Arkadaş odası açma ücreti');
+      return { ok: true };
+    });
+  }
+
+  consumeRoomFee(matchId) {
+    return this.transaction(() => {
+      const match = this.db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
+      if (match?.status !== 'held') return false;
+      const entry = JSON.parse(match.account_ids);
+      if (entry?.mode !== 'room_fee') return false;
+      this.db.prepare("UPDATE matches SET status = 'paid' WHERE id = ?").run(matchId);
+      return true;
+    });
+  }
+
+  hold(matchId, ids, stake = null, { potRakePercent = POT_RAKE_PERCENT } = {}) {
     if (ids.length !== 4 || ids.some((id) => !id) || new Set(ids).size !== 4) {
       return fail('Havuçlu maç için dört farklı hesap gerekli.');
     }
     return this.transaction(() => {
-      const cost = stake === null ? ENTRY_CARROTS : stake + stake / 20;
+      const rake = Number.isInteger(potRakePercent) && potRakePercent >= 0 && potRakePercent < 100
+        ? potRakePercent
+        : 0;
+      const cost = stake === null ? ENTRY_CARROTS : (rake > 0 ? stake : stake + stake / 20);
       if (this.db.prepare('SELECT 1 FROM matches WHERE id = ?').get(matchId)) return fail('Maç zaten başlatıldı.');
       const insufficient = ids.map((id) => ({ id, balance: this.profile(id)?.carrots ?? 0 }))
         .filter((player) => player.balance < cost);
       if (insufficient.length) return { ...fail('Bazı oyuncuların havucu yetersiz.'), insufficient };
-      this.db.prepare("INSERT INTO matches VALUES (?, ?, 'held')").run(matchId, JSON.stringify(stake === null ? ids : { stake, players: ids }));
+      const payload = stake === null
+        ? ids
+        : rake > 0
+          ? { stake, players: ids, potRakePercent: rake }
+          : { stake, players: ids };
+      this.db.prepare("INSERT INTO matches VALUES (?, ?, 'held')").run(matchId, JSON.stringify(payload));
       for (const id of ids) this.credit(id, `entry:${matchId}`, -cost, 'Masa giriş ücreti');
       return { ok: true };
     });
@@ -307,17 +346,29 @@ class Wallet {
       const match = this.db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
       if (match?.status !== 'held') return false;
       const entry = JSON.parse(match.account_ids);
+      if (!Array.isArray(entry) && entry?.mode === 'room_fee') {
+        const fee = Number.isInteger(entry.fee) ? entry.fee : ROOM_COST;
+        const refund = winners.length === 0;
+        if (refund && entry.payer) {
+          this.credit(entry.payer, `refund:${matchId}`, fee, 'İptal edilen arkadaş odası iadesi');
+        }
+        this.db.prepare('UPDATE matches SET status = ? WHERE id = ?')
+          .run(refund ? 'refunded' : 'paid', matchId);
+        return true;
+      }
       const wager = !Array.isArray(entry) && Number.isInteger(entry.stake);
+      const potRakePercent = wager && Number.isInteger(entry.potRakePercent) ? entry.potRakePercent : 0;
       const sponsored = !Array.isArray(entry) && !wager;
       const ids = sponsored || wager ? entry.players : entry;
       const payers = sponsored ? [entry.payer] : ids;
-      const cost = sponsored ? ROOM_COST : wager ? entry.stake + entry.stake / 20 : ENTRY_CARROTS;
+      const cost = sponsored ? ROOM_COST : wager ? (potRakePercent > 0 ? entry.stake : entry.stake + entry.stake / 20) : ENTRY_CARROTS;
       const recipients = ids.filter((id, seat) => id && winners.includes(seat));
       const refund = !recipients.length && (!sponsored || !winners.length);
       if (refund) {
         for (const id of payers) this.credit(id, `refund:${matchId}`, cost, 'İptal edilen maçın iadesi');
       } else if (recipients.length) {
-        const pot = payers.length * (wager ? entry.stake : cost);
+        const grossPot = payers.length * (wager ? entry.stake : cost);
+        const pot = potRakePercent > 0 ? Math.floor((grossPot * (100 - potRakePercent)) / 100) : grossPot;
         const share = Math.floor(pot / recipients.length);
         recipients.forEach((id, i) => this.credit(id, `win:${matchId}`,
           share + (i < pot % recipients.length ? 1 : 0), 'Maç ödülü'));

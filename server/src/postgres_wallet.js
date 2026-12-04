@@ -8,7 +8,7 @@ const { offensive } = require('./community_safety');
 const derive = promisify(scrypt);
 const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 const validToken = (token) => typeof token === 'string' && /^[0-9a-f]{64}$/.test(token);
-const { ROOM_COST, DAILY_CARROTS, DAY_MS, latestRewardTime } = require('./carrot_policy');
+const { ROOM_COST, DAILY_CARROTS, DAY_MS, POT_RAKE_PERCENT, latestRewardTime } = require('./carrot_policy');
 const fail = (message) => ({ ok: false, message });
 const resetDigest = (secret, email, code) =>
   createHmac('sha256', secret).update(email + '\0' + code).digest('hex');
@@ -359,12 +359,49 @@ class PostgresWallet {
       await db.run('UPDATE daily_reward_state SET last_cutoff = ? WHERE id = 1', latest);
     });
   }
-  async hold(matchId, ids, stake = null) {
+  async holdRoomFee(matchId, payerId) {
+    if (!payerId) return fail('Arkadaş odası açmak için hesabına giriş yap.');
+    return this.db.transaction(async (db) => {
+      const profile = await this.profile(payerId, db, true);
+      const balance = profile?.carrots ?? 0;
+      if (balance < ROOM_COST) {
+        return {
+          ...fail(`Arkadaş odası açmak için ${ROOM_COST} 🥕 gerekiyor. Bakiyen ${balance} 🥕.`),
+          insufficient: [{ id: payerId, balance }],
+        };
+      }
+      const inserted = await db.run(
+        "INSERT INTO matches VALUES (?, ?, 'held', ?) ON CONFLICT DO NOTHING",
+        matchId,
+        JSON.stringify({ payer: payerId, fee: ROOM_COST, mode: 'room_fee' }),
+        Date.now() + MATCH_LEASE,
+      );
+      if (!inserted) return fail('Oda zaten açıldı.');
+      await this.credit(db, payerId, `entry:${matchId}`, -ROOM_COST, 'Arkadaş odası açma ücreti');
+      return { ok: true };
+    });
+  }
+
+  async consumeRoomFee(matchId) {
+    return this.db.transaction(async (db) => {
+      const match = await db.get('SELECT * FROM matches WHERE id = ?' + db.lock, matchId);
+      if (match?.status !== 'held') return false;
+      const entry = match.account_ids;
+      if (entry?.mode !== 'room_fee') return false;
+      await db.run("UPDATE matches SET status = 'paid' WHERE id = ?", matchId);
+      return true;
+    });
+  }
+
+  async hold(matchId, ids, stake = null, { potRakePercent = POT_RAKE_PERCENT } = {}) {
     if (ids.length !== 4 || ids.some((id) => !id) || new Set(ids).size !== 4) {
       return fail('Havuçlu maç için dört farklı hesap gerekli.');
     }
     return this.db.transaction(async (db) => {
-      const cost = stake === null ? ENTRY_CARROTS : stake + stake / 20;
+      const rake = Number.isInteger(potRakePercent) && potRakePercent >= 0 && potRakePercent < 100
+        ? potRakePercent
+        : 0;
+      const cost = stake === null ? ENTRY_CARROTS : (rake > 0 ? stake : stake + stake / 20);
       const sorted = [...ids].sort();
       const insufficient = [];
       // Lock the same ordered roster in one query; no profile/code lookups are needed for a debit.
@@ -375,9 +412,14 @@ class PostgresWallet {
         if (balance < cost) insufficient.push({ id, balance });
       }
       if (insufficient.length) return { ...fail('Bazı oyuncuların havucu yetersiz.'), insufficient };
+      const payload = stake === null
+        ? ids
+        : rake > 0
+          ? { stake, players: ids, potRakePercent: rake }
+          : { stake, players: ids };
       const inserted = await db.run(
         "INSERT INTO matches VALUES (?, ?, 'held', ?) ON CONFLICT DO NOTHING",
-        matchId, JSON.stringify(stake === null ? ids : { stake, players: ids }), Date.now() + MATCH_LEASE);
+        matchId, JSON.stringify(payload), Date.now() + MATCH_LEASE);
       if (!inserted) return fail('Maç zaten başlatıldı.');
       for (const id of sorted) await this.credit(db, id, `entry:${matchId}`, -cost, 'Masa giriş ücreti');
       return { ok: true };
@@ -389,17 +431,28 @@ class PostgresWallet {
       const match = await db.get('SELECT * FROM matches WHERE id = ?' + db.lock, matchId);
       if (match?.status !== 'held' || (expiredOnly && Number(match.expires) > Date.now())) return false;
       const entry = match.account_ids;
+      if (!Array.isArray(entry) && entry?.mode === 'room_fee') {
+        const fee = Number.isInteger(entry.fee) ? entry.fee : ROOM_COST;
+        const refund = winners.length === 0;
+        if (refund && entry.payer) {
+          await this.credit(db, entry.payer, `refund:${matchId}`, fee, 'İptal edilen arkadaş odası iadesi');
+        }
+        await db.run('UPDATE matches SET status = ? WHERE id = ?', refund ? 'refunded' : 'paid', matchId);
+        return true;
+      }
       const wager = !Array.isArray(entry) && Number.isInteger(entry.stake);
+      const potRakePercent = wager && Number.isInteger(entry.potRakePercent) ? entry.potRakePercent : 0;
       const sponsored = !Array.isArray(entry) && !wager;
       const ids = sponsored || wager ? entry.players : entry;
       const payers = sponsored ? [entry.payer] : ids;
-      const cost = sponsored ? ROOM_COST : wager ? entry.stake + entry.stake / 20 : ENTRY_CARROTS;
+      const cost = sponsored ? ROOM_COST : wager ? (potRakePercent > 0 ? entry.stake : entry.stake + entry.stake / 20) : ENTRY_CARROTS;
       const recipients = ids.filter((id, seat) => id && winners.includes(seat)).sort();
       const refund = !recipients.length && (!sponsored || !winners.length);
       if (refund) {
         for (const id of [...payers].sort()) await this.credit(db, id, `refund:${matchId}`, cost, 'İptal edilen maçın iadesi');
       } else if (recipients.length) {
-        const pot = payers.length * (wager ? entry.stake : cost);
+        const grossPot = payers.length * (wager ? entry.stake : cost);
+        const pot = potRakePercent > 0 ? Math.floor((grossPot * (100 - potRakePercent)) / 100) : grossPot;
         const share = Math.floor(pot / recipients.length);
         for (const [i, id] of recipients.entries()) {
           await this.credit(db, id, `win:${matchId}`, share + (i < pot % recipients.length ? 1 : 0), 'Maç ödülü');

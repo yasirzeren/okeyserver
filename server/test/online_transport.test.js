@@ -86,11 +86,11 @@ async function fixture(pg, t) {
     await newClient(seat);
   }
   const created = await request(clients[0], 'create_room', { accountToken: accounts[0].token,
-    password: 'local-test-pass', stake: 100, settings: { totalRounds: 1, indicatorRule: false, turnSeconds: 0 } });
+    stake: 200, settings: { totalRounds: 1, indicatorRule: false, turnSeconds: 0 } });
   assert.equal(created.ok, true); sessions[0] = created.token;
   for (let seat = 1; seat < 4; seat++) {
     const joined = await request(clients[seat], 'join_room', { accountToken: accounts[seat].token,
-      code: created.code, password: 'local-test-pass' });
+      code: created.code });
     assert.equal(joined.ok, true); sessions[seat] = joined.token;
     assert.equal((await request(clients[seat], 'set_ready', { ready: true })).ok, true);
   }
@@ -112,7 +112,7 @@ for (const pg of [false, true]) {
     try {
       const starts = await Promise.all(Array.from({ length: 8 }, () => f.start()));
       assert.equal(starts.filter(result => result.ok).length, 1);
-      assert.deepEqual(await f.balances(), [895, 895, 895, 895]);
+      assert.deepEqual(await f.balances(), [800, 800, 800, 800]);
       await waitFor(() => f.states.filter(Boolean).length === 4);
       for (let seat = 0; seat < 4; seat++) {
         assert.deepEqual(f.states[seat].myHand, f.room.game.players[seat].hand);
@@ -128,7 +128,7 @@ for (const pg of [false, true]) {
       assert.equal((await request(resumed, 'resume', { token: f.sessions[1], accountToken: f.accounts[1].token })).ok, true);
       await waitFor(() => f.states[1].players[1].connected);
       assert.deepEqual(f.states[1].myHand, oldHand);
-      assert.deepEqual(await f.balances(), [895, 895, 895, 895]);
+      assert.deepEqual(await f.balances(), [800, 800, 800, 800]);
 
       // A deterministic local fixture supplies a winning hand. Every actual
       // opening/discard and settlement still crosses the real WebSocket path.
@@ -139,12 +139,12 @@ for (const pg of [false, true]) {
       assert.equal((await request(f.clients[0], 'open_groups', { groups })).ok, true);
       assert.equal((await request(f.clients[0], 'discard', { tile: tile(3, 2) })).ok, true);
       await waitFor(() => f.manager.walletSettlements.size === 0);
-      assert.deepEqual(await f.balances(), [1295, 895, 895, 895]);
+      assert.deepEqual(await f.balances(), [1520, 800, 800, 800]);
       assert.equal(f.room.game.matchOver(), true);
       const match = await f.db.get("SELECT id FROM matches WHERE status = 'paid'");
       assert.equal(await f.wallet.settle(match.id, [0]), false);
       f.room.afterChange(); f.room.afterChange();
-      assert.deepEqual(await f.balances(), [1295, 895, 895, 895]);
+      assert.deepEqual(await f.balances(), [1520, 800, 800, 800]);
       assert.equal(Number((await f.db.get("SELECT COUNT(*) AS n FROM movements WHERE ref = ?", 'win:' + match.id)).n), 1);
     } finally { await f.close(); }
   });
@@ -159,7 +159,7 @@ for (const pg of [false, true]) {
       assert.equal(f.room.members[1], null);
       await f.db.run('UPDATE accounts SET carrots = 1000 WHERE id = ?', f.accounts[1].profile.id);
       assert.equal((await request(f.clients[1], 'join_room', { accountToken: f.accounts[1].token,
-        code: f.room.code, password: 'local-test-pass' })).ok, true);
+        code: f.room.code })).ok, true);
       await request(f.clients[1], 'set_ready', { ready: true });
       assert.equal((await f.start()).ok, true);
       const matchId = f.room.walletMatch;

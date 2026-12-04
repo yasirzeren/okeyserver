@@ -1000,3 +1000,26 @@ test('bekleyen açılış eşiğin altındayken hiçbir işleme kabul edilmez', 
   assert.equal(g.openGroups(0, [extra]).ok, true);
   assert.equal(g.processTile(0, tile, target.id).ok, true);
 });
+
+test('okey atılınca +101 ceza yazar; son taş olarak okeyle bitince okey atma cezası yazmaz', () => {
+  const g = newGame();
+  const okeyTile = t(0, 6);
+  g.okey = { color: 0, number: 6 };
+  g.step = 'play';
+  g.current = 0;
+  g.players[0].hand = [okeyTile, t(2, 3), t(2, 4)];
+  assert.equal(g.discard(0, okeyTile).ok, true);
+  assert.equal(g.players[0].score, 101);
+  assert.deepEqual(g.penalties, [{ round: g.round, player: 0, type: 'Okey atma', points: 101 }]);
+
+  const finishGame = newGame({ indicatorRule: false, totalRounds: 1 });
+  finishGame.okey = { color: 0, number: 6 };
+  finishGame.step = 'play';
+  finishGame.current = 0;
+  finishGame.players[0].opened = true;
+  finishGame.players[0].openType = 'series';
+  finishGame.players[0].hand = [okeyTile];
+  assert.equal(finishGame.discard(0, okeyTile).ok, true);
+  assert.equal(finishGame.phase, 'finished');
+  assert.equal(finishGame.penalties.some((p) => p.type === 'Okey atma'), false);
+});

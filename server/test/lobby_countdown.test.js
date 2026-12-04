@@ -27,14 +27,14 @@ async function lobby(t, { quick = false, hold } = {}) {
   const created = quick
     ? await mgr.quickPlay(sockets[0], { accountToken: 'a' })
     : await mgr.createRoom(sockets[0], {
-      accountToken: 'a', password: 'test-pass',
+      accountToken: 'a',
       settings: { indicatorRule: false, turnSeconds: 0 },
     });
   const room = mgr.rooms.get(created.code);
   const join = async (index) => quick
     ? mgr.quickPlay(sockets[index], { accountToken: sockets[index].id })
     : mgr.joinRoom(sockets[index], {
-      code: created.code, accountToken: sockets[index].id, password: 'test-pass',
+      code: created.code, accountToken: sockets[index].id,
     });
   return { mgr, room, sockets, join, sent, holds: () => holds };
 }
