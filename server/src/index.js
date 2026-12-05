@@ -8,6 +8,7 @@ const { CommunitySafety, offensive } = require('./community_safety');
 const { createAdmobHandler } = require('./admob_ssv');
 const { createHash } = require('node:crypto');
 const { healthPayload } = require('./health');
+const { appVersionPayload } = require('./app_version');
 const http = require('http');
 const { Server } = require('socket.io');
 const { RoomManager } = require('./rooms');
@@ -19,6 +20,11 @@ const server = http.createServer(async (req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(healthPayload()));
+    return;
+  }
+  if (req.url === '/app-version') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(appVersionPayload()));
     return;
   }
   try {
@@ -113,7 +119,12 @@ io.on('connection', (socket) => {
     ? auth(socket, () => wallet.resetPassword(d, resetSecret))
     : resetUnavailable);
   on('claim_daily', (d) => wallet?.claimDaily(d.token) ?? walletUnavailable);
-  on('account_profile', (d) => wallet?.account(d.token) ?? walletUnavailable);
+  on('app_version', () => appVersionPayload());
+  on('account_profile', async (d) => {
+    const result = wallet ? await wallet.account(d.token) : walletUnavailable;
+    if (result?.ok) return { ...result, appVersion: appVersionPayload() };
+    return result;
+  });
   on('wallet_activity', (d) => wallet?.activity(d.token) ?? walletUnavailable);
   on('market_catalog', (d) => market?.catalog(d.token) ?? walletUnavailable);
   on('market_inventory', (d) => market?.inventory(d.token) ?? walletUnavailable);

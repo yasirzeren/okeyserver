@@ -6,6 +6,7 @@ const { spawn } = require('node:child_process');
 const { dirname, join } = require('node:path');
 const { io: connect } = require(join(dirname(require.resolve('socket.io')), '../client-dist/socket.io.js'));
 const { healthPayload } = require('../src/health');
+const { appVersionPayload, STORE_URL } = require('../src/app_version');
 const { publicPage } = require('../src/public_pages');
 
 test('health only exposes a validated public commit identifier', () => {
@@ -62,13 +63,44 @@ test('actual local server exposes revision and throttles a real client burst wit
   }
   assert.ok(response?.ok, diagnostics);
   assert.deepEqual(await response.json(), { ok: true, buildRevision: 'b'.repeat(40) });
+  const versionRes = await fetch(url + '/app-version');
+  assert.equal(versionRes.status, 200);
+  const versionJson = await versionRes.json();
+  assert.equal(versionJson.ok, true);
+  assert.equal(Number.isInteger(versionJson.latestBuild), true);
+  assert.equal(versionJson.storeUrl, STORE_URL);
   assert.equal((await fetch(url + '/support')).status, 200);
   client = connect(url, { transports: ['websocket'], reconnection: false, forceNew: true });
   await new Promise((resolve, reject) => { client.once('connect', resolve); client.once('connect_error', reject); });
+  const socketVersion = await new Promise((resolve, reject) => {
+    client.timeout(3000).emit('app_version', {}, (error, result) => error ? reject(error) : resolve(result));
+  });
+  assert.equal(socketVersion.ok, true);
+  assert.equal(socketVersion.latestBuild, versionJson.latestBuild);
   const replies = await Promise.all(Array.from({ length: 80 }, () => new Promise((resolve, reject) => {
     client.timeout(3000).emit('list_rooms', {}, (error, result) => error ? reject(error) : resolve(result));
   })));
   assert.equal(replies.some(result => result.ok), true);
   assert.equal(replies.some(result => !result.ok && /Çok hızlı/.test(result.message)), true);
   assert.equal((await fetch(url + '/health')).status, 200);
+});
+
+test('appVersionPayload respects env overrides and clamps minimum build cleanly', () => {
+  const custom = appVersionPayload({
+    BUNNY_LATEST_BUILD: '7',
+    BUNNY_LATEST_VERSION: '1.2.0',
+    BUNNY_MIN_SUPPORTED_BUILD: '5',
+  });
+  assert.deepEqual(custom, {
+    ok: true,
+    latestBuild: 7,
+    latestVersion: '1.2.0',
+    minSupportedBuild: 5,
+    storeUrl: STORE_URL,
+  });
+  const clamped = appVersionPayload({
+    BUNNY_LATEST_BUILD: '4',
+    BUNNY_MIN_SUPPORTED_BUILD: '9',
+  });
+  assert.equal(clamped.minSupportedBuild, 4);
 });
