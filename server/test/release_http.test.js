@@ -103,4 +103,23 @@ test('appVersionPayload respects env overrides and clamps minimum build cleanly'
     BUNNY_MIN_SUPPORTED_BUILD: '9',
   });
   assert.equal(clamped.minSupportedBuild, 4);
+
+  const withIos = appVersionPayload({
+    BUNNY_LATEST_BUILD: '4',
+    BUNNY_LATEST_VERSION: '1.0.3',
+    BUNNY_MIN_SUPPORTED_BUILD: '3',
+    BUNNY_IOS_LATEST_BUILD: '2',
+    BUNNY_IOS_LATEST_VERSION: '1.0.3',
+    BUNNY_IOS_MIN_SUPPORTED_BUILD: '5',
+    BUNNY_IOS_STORE_URL: 'https://apps.apple.com/tr/app/bunny-101/id1234567890',
+  });
+  assert.equal(withIos.iosLatestBuild, 2);
+  assert.equal(withIos.iosMinSupportedBuild, 2);
+  assert.equal(withIos.iosLatestVersion, '1.0.3');
+  assert.equal(withIos.iosStoreUrl, 'https://apps.apple.com/tr/app/bunny-101/id1234567890');
+
+  const rejectedPlayOnIos = appVersionPayload({
+    BUNNY_IOS_STORE_URL: STORE_URL,
+  });
+  assert.equal('iosStoreUrl' in rejectedPlayOnIos, false);
 });
