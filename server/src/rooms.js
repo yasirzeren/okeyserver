@@ -30,6 +30,7 @@ const CHAT_GAP_MS = 700;
 const BOT_NAMES = ['Nida', 'Mehmet', 'Ayşe', 'Ece', 'Kaan'];
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROUND_OPTIONS = [1, 2, 4, 8, 10, 12, 16, 18, 20];
+const ONLINE_ROUND_OPTIONS = [1, 2, 4];
 
 const ok = (message = '', extra = {}) => ({ ok: true, message, ...extra });
 const fail = (message) => ({ ok: false, message });
@@ -52,9 +53,11 @@ function cleanName(s, max, fallback) {
 }
 
 /** Kullanıcıdan gelen kuralları doğrular, geçersiz değerleri varsayılana çeker. */
-function normalizeSettings(s) {
+function normalizeSettings(s, { onlineNonFriends = false } = {}) {
   const x = s && typeof s === 'object' ? s : {};
   const pick = (v, allowed, d) => (allowed.includes(v) ? v : d);
+  const allowedRounds = onlineNonFriends ? ONLINE_ROUND_OPTIONS : ROUND_OPTIONS;
+  const defaultRounds = onlineNonFriends ? 4 : 8;
   return {
     folding: x.folding === true,
     partnerFolding: x.partnerFolding !== false,
@@ -66,7 +69,7 @@ function normalizeSettings(s) {
     wrongOpenPenalty: 101,
     sideTakePenalty: 101,
     workablePenalty: 101,
-    totalRounds: pick(x.totalRounds, ROUND_OPTIONS, 8),
+    totalRounds: pick(x.totalRounds, allowedRounds, defaultRounds),
     turnSeconds: pick(x.turnSeconds, [0, 15, 30, 60, 90], 30),
   };
 }
@@ -776,7 +779,7 @@ class RoomManager {
       return fail(seatBalanceMessage(stake, account.carrots));
     }
     return this.queueRoomCreation(() => {
-      const room = new Room(this, this.newCode(), roomName, normalizeSettings(d.settings));
+      const room = new Room(this, this.newCode(), roomName, normalizeSettings(d.settings, { onlineNonFriends: true }));
       room.friendsRoom = false;
       room.stake = stake;
       return this.openPaidRoom(socket, room, account);
@@ -824,8 +827,58 @@ class RoomManager {
     return crypto.createHmac('sha256', room.passwordKey).update(password).digest();
   }
 
+  findQuickPlayMatch(account) {
+    const minStake = minStakeForBalance(account.carrots);
+    const candidates = [...this.rooms.values()].filter((r) =>
+      !r.closed && !r.started && !r.starting &&
+      !r.friendsRoom && !r.passwordDigest &&
+      r.members.includes(null) && r.connectedHumans().length > 0 &&
+      r.stake >= minStake && account.carrots >= r.stake &&
+      !r.humans().some((m) => m.accountId === account.id));
+    candidates.sort((a, b) => {
+      const countDiff = b.members.filter(Boolean).length - a.members.filter(Boolean).length;
+      if (countDiff !== 0) return countDiff;
+      return a.stake - b.stake;
+    });
+    return candidates[0] || null;
+  }
+
+  async checkQuickPlay(socket, d) {
+    const account = await this.accountFor(d?.accountToken);
+    if (socket.connected === false) return fail('Bağlantı koptu.');
+    if (this.ctx(socket)) return fail('Zaten bir odadasın.');
+    if (!account) return fail('Hızlı Oyna için hesabına giriş yap.');
+    if (account.carrots < MIN_STAKE) {
+      return fail(seatBalanceMessage(MIN_STAKE, account.carrots));
+    }
+    const existing = [...this.rooms.values()].some((room) =>
+      !room.closed && room.quickPlay && room.humans().some((m) => m.accountId === account.id));
+    if (existing) return fail('Bu hesap zaten bir hızlı oyun odasında.');
+    const room = this.findQuickPlayMatch(account);
+    if (!room) return ok('', { found: false });
+    return ok('', {
+      found: true,
+      room: {
+        code: room.code,
+        name: room.name,
+        count: room.members.filter(Boolean).length,
+        locked: false,
+        friendsRoom: false,
+        quickPlay: !!room.quickPlay,
+        assisted: room.settings.assisted,
+        folding: room.settings.folding,
+        partners: room.settings.partners,
+        totalRounds: room.settings.totalRounds,
+        turnSeconds: room.settings.turnSeconds,
+        stake: room.stake,
+        carrotEntry: room.stake,
+        carrotPrize: potPrize(room.stake),
+      },
+    });
+  }
+
   async quickPlay(socket, d) {
-    const account = await this.accountFor(d.accountToken);
+    const account = await this.accountFor(d?.accountToken);
     if (socket.connected === false) return fail('Bağlantı koptu.');
     if (this.ctx(socket)) return fail('Zaten bir odadasın.');
     if (!account) return fail('Hızlı Oyna için hesabına giriş yap.');
@@ -833,11 +886,29 @@ class RoomManager {
       return fail(seatBalanceMessage(MIN_STAKE, account.carrots));
     }
     const minStake = minStakeForBalance(account.carrots);
+    const targetCode = typeof d?.code === 'string' ? cleanText(d.code).toUpperCase() : '';
     return this.queueRoomCreation(() => {
       if (socket.connected === false || this.ctx(socket)) return fail('Bağlantı veya oda durumu değişti.');
       const quickRooms = [...this.rooms.values()].filter((room) => room.quickPlay && !room.closed);
       if (quickRooms.some((room) => room.humans().some((m) => m.accountId === account.id))) {
         return fail('Bu hesap zaten bir hızlı oyun odasında.');
+      }
+      if (targetCode) {
+        const target = this.rooms.get(targetCode);
+        if (!target || target.closed || target.started || target.starting ||
+            target.friendsRoom || target.passwordDigest || !target.members.includes(null)) {
+          return fail('Seçilen oda artık müsait değil.');
+        }
+        if (target.humans().some((m) => m.accountId === account.id)) {
+          return fail('Bu hesap zaten odada.');
+        }
+        if (account.carrots < target.stake) {
+          return fail(seatBalanceMessage(target.stake, account.carrots));
+        }
+        if (target.stake < minStake) {
+          return fail(minStakeMessage(minStake, account.carrots));
+        }
+        return this.addToRoom(socket, target, account);
       }
       const room = quickRooms.find((r) => !r.started && !r.starting &&
         r.members.includes(null) && r.connectedHumans().length > 0 &&
@@ -845,7 +916,7 @@ class RoomManager {
       if (room) {
         return this.addToRoom(socket, room, account);
       }
-      const created = new Room(this, this.newCode(), 'Hızlı Oyun', normalizeSettings({}));
+      const created = new Room(this, this.newCode(), 'Hızlı Oyun', normalizeSettings({}, { onlineNonFriends: true }));
       created.quickPlay = true;
       created.friendsRoom = false;
       created.stake = minStake;
@@ -1058,7 +1129,7 @@ class RoomManager {
       return fail('Kuralları yalnızca oda sahibi değiştirebilir.');
     }
     if (c.room.started || c.room.starting) return fail('Oyun başladıktan sonra kurallar değiştirilemez.');
-    c.room.settings = normalizeSettings(d.settings);
+    c.room.settings = normalizeSettings(d.settings, { onlineNonFriends: !c.room.friendsRoom });
     c.room.touch();
     c.room.broadcastRoom();
     return ok();

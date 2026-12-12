@@ -465,3 +465,62 @@ test('online odada hesap zorunludur ve dönüş aynı hesabı gerektirir', async
     token: entered.token, accountToken: 'guest',
   })).ok, true);
 });
+
+test('quick play check finds budget-appropriate open rooms and joins selected code', async (t) => {
+  const { mgr } = setup();
+  t.after(() => clearInterval(mgr.sweeper));
+  mgr.wallet.profile = async (token) => token && ({
+    id: token,
+    name: token,
+    carrots: token === 'whale' ? 100000 : 1000,
+  });
+  // Arkadaş odası veya bütçeye uymayan oda eşleşmez
+  await mgr.createRoom(sock('friend-host'), { accountToken: 'friend-host', friendsRoom: true, password: 'secret' });
+  const whaleCheck = await mgr.checkQuickPlay(sock('whale'), { accountToken: 'whale' });
+  assert.equal(whaleCheck.ok, true);
+  assert.equal(whaleCheck.found, false);
+
+  const manual = await mgr.createRoom(sock('manual'), { accountToken: 'manual', roomName: 'Masa 1' });
+  assert.equal(manual.ok, true);
+  const check = await mgr.checkQuickPlay(sock('joiner'), { accountToken: 'joiner' });
+  assert.equal(check.ok, true);
+  assert.equal(check.found, true);
+  assert.equal(check.room.code, manual.code);
+  assert.equal(check.room.name, 'Masa 1');
+  assert.equal(check.room.count, 1);
+
+  const joined = await mgr.quickPlay(sock('joiner'), { accountToken: 'joiner', code: check.room.code });
+  assert.equal(joined.ok, true);
+  assert.equal(joined.code, manual.code);
+  assert.equal(mgr.rooms.get(manual.code).humans().length, 2);
+});
+
+test('online non-friends rooms cap totalRounds at 4 while friends rooms allow up to 20', async (t) => {
+  const { mgr } = setup();
+  t.after(() => clearInterval(mgr.sweeper));
+  const host = sock('online-host');
+  const created = await mgr.createRoom(host, {
+    accountToken: 'online-host',
+    friendsRoom: false,
+    settings: { totalRounds: 16 },
+  });
+  assert.equal(created.ok, true);
+  assert.equal(mgr.rooms.get(created.code).settings.totalRounds, 4);
+  assert.equal(mgr.updateSettings(host, { settings: { totalRounds: 12 } }).ok, true);
+  assert.equal(mgr.rooms.get(created.code).settings.totalRounds, 4);
+  assert.equal(mgr.updateSettings(host, { settings: { totalRounds: 2 } }).ok, true);
+  assert.equal(mgr.rooms.get(created.code).settings.totalRounds, 2);
+
+  const quick = await mgr.quickPlay(sock('qp'), { accountToken: 'qp' });
+  assert.equal(quick.ok, true);
+  assert.equal(mgr.rooms.get(quick.code).settings.totalRounds, 4);
+
+  const friendHost = sock('friend-host');
+  const friendRoom = await mgr.createRoom(friendHost, {
+    accountToken: 'friend-host',
+    friendsRoom: true,
+    settings: { totalRounds: 16 },
+  });
+  assert.equal(friendRoom.ok, true);
+  assert.equal(mgr.rooms.get(friendRoom.code).settings.totalRounds, 16);
+});

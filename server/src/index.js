@@ -166,6 +166,7 @@ io.on('connection', (socket) => {
   on('list_rooms', () => manager.listRooms());
   on('select_seat', (d) => manager.selectSeat(socket, d));
   on('create_room', (d) => manager.createRoom(socket, d));
+  on('quick_play_check', (d) => manager.checkQuickPlay(socket, d));
   on('quick_play', (d) => manager.quickPlay(socket, d));
   on('join_room', (d) => manager.joinRoom(socket, d));
   on('resume', (d) => manager.resume(socket, d));
