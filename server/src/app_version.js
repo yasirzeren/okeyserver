@@ -1,7 +1,7 @@
 'use strict';
 
-const DEFAULT_LATEST_BUILD = 3;
-const DEFAULT_LATEST_VERSION = '1.0.2';
+const DEFAULT_LATEST_BUILD = 6;
+const DEFAULT_LATEST_VERSION = '1.0.5';
 const DEFAULT_MIN_SUPPORTED_BUILD = 3;
 const STORE_URL = 'https://play.google.com/store/apps/details?id=com.bunny101.game';
 
