@@ -16,6 +16,7 @@
     "socket.io": "^4.7.5"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.16"
+    "@electric-sql/pglite": "^0.5.16",
+    "artillery": "^2.0.34"
   }
 }

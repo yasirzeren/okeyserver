@@ -1,0 +1,48 @@
+config:
+  target: "http://127.0.0.1:3000"
+  phases:
+    - duration: 5
+      arrivalRate: 5
+      name: "Isinma (Warmup)"
+    - duration: 15
+      arrivalRate: 15
+      name: "Yuk testi (15 yeni kullanici/sn)"
+  engines:
+    socketio: {}
+
+scenarios:
+  - name: "HTTP saglik ve surum kontrolu"
+    weight: 1
+    flow:
+      - get:
+          url: "/health"
+      - get:
+          url: "/app-version"
+
+  - name: "Socket.IO lobi baglantisi ve oda listeleme"
+    weight: 4
+    engine: socketio
+    flow:
+      - emit:
+          channel: "app_version"
+          data: {}
+          acknowledge:
+            match:
+              json: "$.ok"
+              value: true
+      - think: 1
+      - emit:
+          channel: "list_rooms"
+          data: {}
+          acknowledge:
+            match:
+              json: "$.ok"
+              value: true
+      - think: 2
+      - emit:
+          channel: "list_rooms"
+          data: {}
+          acknowledge:
+            match:
+              json: "$.ok"
+              value: true

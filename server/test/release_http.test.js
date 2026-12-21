@@ -26,7 +26,7 @@ test('public support route serves the approved contact, privacy and deletion lin
     assert.equal(headers['Cache-Control'], 'no-store');
     if (method === 'HEAD') assert.equal(body, '');
     else {
-      assert.match(body, /mailto:a\.yasirzeren23@gmail\.com/);
+      assert.match(body, /mailto:zerenabdullahyasir@gmail\.com/);
       assert.match(body, /href="\/privacy"/);
       assert.match(body, /href="\/account-deletion"/);
     }

@@ -54,5 +54,5 @@ test('public deletion page has safe password fields and escapes feedback',()=>{
   const html=deletionPage('<script>bad</script>');
   assert.equal(html.includes('<script>bad</script>'),false);
   assert.match(html,/method="post"/);assert.match(html,/type="password"/);
-  assert.match(privacyPage(),/Bunny 101/);assert.match(privacyPage(),/a.yasirzeren23@gmail.com/);
+  assert.match(privacyPage(),/Bunny 101/);assert.match(privacyPage(),/zerenabdullahyasir@gmail.com/);
 });
