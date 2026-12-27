@@ -54,7 +54,7 @@ for (const pg of [false, true]) test(`${pg ? 'PostgreSQL' : 'SQLite'} market: re
     const initial = await market.catalog(token);
     assert.equal(initial.balance, 1000);
     assert.equal(initial.catalog.length, 20);
-    assert.equal(initial.catalog.every(emoji => emoji.priceCarrots === 1000 && emoji.permanentPriceCarrots === 50000), true);
+    assert.equal(initial.catalog.every(emoji => emoji.priceCarrots === 1000 && emoji.permanentPriceCarrots === 100000), true);
     assert.deepEqual(['rabbit', 'love', 'fun'].map(cat => EMOJIS.filter(e => e.category === cat).length), [6, 6, 8]);
     assert.equal(initial.ads.used, 0);
     assert.deepEqual(initial.ads.rewards, [200, 250, 300, 350, 400]);

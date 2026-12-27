@@ -71,6 +71,7 @@ class PostgresWallet {
     await this.db.exec(require('./management_schema').replace('bunny_manager_email_hash(email)', "encode(sha256(convert_to(email, 'UTF8')), 'hex')"));
     await this.db.exec(require('./market_schema'));
     await this.db.exec(require('./community_schema'));
+    await this.db.exec('ALTER TABLE accounts ADD COLUMN IF NOT EXISTS apple_sub TEXT UNIQUE');
   }
 
   async credit(db, id, ref, amount, reason) {
@@ -81,7 +82,7 @@ class PostgresWallet {
   }
 
   async profile(id, db = this.db, lock = false) {
-    const row = await db.get('SELECT id, name, carrots FROM accounts WHERE id = ?' + (lock ? db.lock : ''), id);
+    const row = await db.get('SELECT id, name, carrots, apple_sub FROM accounts WHERE id = ?' + (lock ? db.lock : ''), id);
     if (!row) return row;
     let code = await db.get('SELECT code FROM player_codes WHERE account_id = ?', id);
     for (let attempt = 0; !code && attempt < 20; attempt++) {
@@ -90,7 +91,13 @@ class PostgresWallet {
       code = await db.get('SELECT code FROM player_codes WHERE account_id = ?', id);
     }
     if (!code) throw new Error('Could not assign player code');
-    return { ...row, carrots: Number(row.carrots), playerCode: code.code };
+    return {
+      id: row.id,
+      name: row.name,
+      carrots: Number(row.carrots),
+      hasAppleLink: Boolean(row.apple_sub),
+      playerCode: code.code,
+    };
   }
   async isManager(id) {
     return id != null && !!(await this.db.get('SELECT 1 FROM managers WHERE account_id = ?', id));
@@ -165,6 +172,45 @@ class PostgresWallet {
     });
   }
 
+  async loginWithApple({ appleSub, email, name }) {
+    const sub = typeof appleSub === 'string' ? appleSub.trim() : '';
+    if (!sub) return fail('Geçersiz Apple kullanıcı kimliği.');
+    const cleanEmail = typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim().toLowerCase())
+      ? email.trim().toLowerCase()
+      : null;
+    let cleanName = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '';
+    if (cleanName.length > 14) cleanName = cleanName.slice(0, 14).trim();
+    if (!cleanName || offensive(cleanName)) cleanName = `Oyuncu${randomInt(1000, 9999)}`;
+
+    return this.db.transaction(async (db) => {
+      const existingBySub = await db.get('SELECT id FROM accounts WHERE apple_sub = ?' + db.lock, sub);
+      if (existingBySub) return this.session(db, existingBySub.id);
+
+      if (cleanEmail) {
+        const existingByEmail = await db.get('SELECT id, apple_sub FROM accounts WHERE email = ?' + db.lock, cleanEmail);
+        if (existingByEmail) {
+          if (existingByEmail.apple_sub && existingByEmail.apple_sub !== sub) {
+            return fail('Bu e-posta başka bir Apple hesabına bağlı.');
+          }
+          await db.run('UPDATE accounts SET apple_sub = ? WHERE id = ?', sub, existingByEmail.id);
+          return this.session(db, existingByEmail.id);
+        }
+      }
+
+      const id = randomUUID();
+      const safeEmail = cleanEmail || `apple_${createHash('sha256').update(sub).digest('hex').slice(0, 16)}@privaterelay.appleid.com`;
+      const salt = randomBytes(16).toString('hex');
+      const password = randomBytes(32).toString('hex');
+      const hash = (await derive(password, salt, 64)).toString('hex');
+      await db.run(
+        'INSERT INTO accounts (id, email, name, salt, password, apple_sub) VALUES (?, ?, ?, ?, ?, ?)',
+        id, safeEmail, cleanName, salt, hash, sub,
+      );
+      await this.credit(db, id, 'welcome', 1000, 'Başlangıç hediyesi');
+      return this.session(db, id);
+    });
+  }
+
   async sendResetCode({ email }, { secret, send }) {
     email = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -231,14 +277,14 @@ class PostgresWallet {
     const cutoff = latestRewardTime(now);
     await this.grantDaily(now);
     const row = await this.db.get(`
-      SELECT a.id, a.name, a.carrots, a.email, pc.code AS player_code,
+      SELECT a.id, a.name, a.carrots, a.email, a.apple_sub, pc.code AS player_code,
         EXISTS(SELECT 1 FROM managers m WHERE m.account_id = a.id) AS is_manager,
         EXISTS(SELECT 1 FROM admins ad WHERE ad.account_id = a.id) AS is_carrot_admin,
         (SELECT COUNT(*) FROM movements mv WHERE mv.account_id = a.id AND mv.ref = ? AND mv.amount = 0) AS pending_daily
       FROM accounts a LEFT JOIN player_codes pc ON pc.account_id = a.id WHERE a.id = ?`, 'daily:' + cutoff, id);
     if (!row) return fail('Oturum açman gerekiyor.');
     const profile = row.player_code
-      ? { id: row.id, name: row.name, carrots: Number(row.carrots), playerCode: row.player_code }
+      ? { id: row.id, name: row.name, carrots: Number(row.carrots), hasAppleLink: Boolean(row.apple_sub), playerCode: row.player_code }
       : await this.profile(id);
     return { ok: true, profile: { ...profile, email: row.email,
       isAdmin: row.is_manager || row.is_carrot_admin, isManager: row.is_manager },

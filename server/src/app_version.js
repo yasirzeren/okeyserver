@@ -1,9 +1,10 @@
 'use strict';
 
-const DEFAULT_LATEST_BUILD = 7;
-const DEFAULT_LATEST_VERSION = '1.0.6';
-const DEFAULT_MIN_SUPPORTED_BUILD = 3;
+const DEFAULT_LATEST_BUILD = 10;
+const DEFAULT_LATEST_VERSION = '1.0.7';
+const DEFAULT_MIN_SUPPORTED_BUILD = 10;
 const STORE_URL = 'https://play.google.com/store/apps/details?id=com.bunny101.game';
+const DEFAULT_IOS_STORE_URL = 'https://apps.apple.com/app/id6846702958';
 
 function parseBuild(value, fallback) {
   const num = Number(value);
@@ -42,12 +43,19 @@ function appVersionPayload(env = process.env) {
     storeUrl: STORE_URL,
   };
 
-  const iosStoreUrl = sanitizeIosStoreUrl(env.BUNNY_IOS_STORE_URL);
+  const rawIosEnv = typeof env.BUNNY_IOS_STORE_URL === 'string'
+    ? env.BUNNY_IOS_STORE_URL.trim()
+    : '';
+  const iosStoreUrl = rawIosEnv === 'disabled'
+    ? ''
+    : rawIosEnv
+      ? sanitizeIosStoreUrl(rawIosEnv)
+      : DEFAULT_IOS_STORE_URL;
   if (iosStoreUrl) {
     const iosLatestBuild = parseBuild(env.BUNNY_IOS_LATEST_BUILD, latestBuild);
     const iosMinSupportedBuild = Math.min(
       iosLatestBuild,
-      parseBuild(env.BUNNY_IOS_MIN_SUPPORTED_BUILD, 1),
+      parseBuild(env.BUNNY_IOS_MIN_SUPPORTED_BUILD, DEFAULT_MIN_SUPPORTED_BUILD),
     );
     const rawIosVersion = typeof env.BUNNY_IOS_LATEST_VERSION === 'string'
       ? env.BUNNY_IOS_LATEST_VERSION.trim()

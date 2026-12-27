@@ -97,6 +97,10 @@ test('appVersionPayload respects env overrides and clamps minimum build cleanly'
     latestVersion: '1.2.0',
     minSupportedBuild: 5,
     storeUrl: STORE_URL,
+    iosLatestBuild: 7,
+    iosLatestVersion: '1.2.0',
+    iosMinSupportedBuild: 7,
+    iosStoreUrl: 'https://apps.apple.com/app/id6846702958',
   });
   const clamped = appVersionPayload({
     BUNNY_LATEST_BUILD: '4',

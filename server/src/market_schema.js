@@ -48,4 +48,20 @@ module.exports = `
     item_id TEXT NOT NULL, updated BIGINT NOT NULL,
     PRIMARY KEY(account_id, category)
   );
+  CREATE TABLE IF NOT EXISTS market_wheel_daily (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    cutoff BIGINT NOT NULL, used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= 5),
+    PRIMARY KEY(account_id, cutoff)
+  );
+  CREATE TABLE IF NOT EXISTS market_wheel_spins (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    cutoff BIGINT NOT NULL,
+    slot INTEGER NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('free','ad')),
+    slice_index INTEGER NOT NULL,
+    reward INTEGER NOT NULL CHECK(reward > 0),
+    created BIGINT NOT NULL,
+    UNIQUE(account_id, cutoff, slot)
+  );
 `;

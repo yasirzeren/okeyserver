@@ -65,15 +65,18 @@ async function setup(pg) {
 }
 
 for (const pg of [false, true]) {
-  test(`${pg ? 'PostgreSQL' : 'SQLite'} admin playerCode carrot grant and 6-category cosmetic market (400K-2M)`, async () => {
+  test(`${pg ? 'PostgreSQL' : 'SQLite'} admin playerCode carrot grant and 6-category cosmetic market (default free + 300K-1.5M)`, async () => {
     const f = await setup(pg);
     const { wallet, market, lifecycle, admin, account, db } = f;
     const { token, profile: { id } } = account;
     try {
-      // Price range guardrails: min 400.000, max 2.000.000.
-      const prices = COSMETICS.map((c) => c.priceCarrots);
-      assert.equal(Math.min(...prices), 400000);
-      assert.equal(Math.max(...prices), 2000000);
+      // Price range guardrails: defaults are 0, paid items min 300.000, max 1.500.000.
+      const defaultItems = COSMETICS.filter((c) => c.isDefault);
+      const paidPrices = COSMETICS.filter((c) => !c.isDefault).map((c) => c.priceCarrots);
+      assert.equal(defaultItems.length, 6);
+      assert.equal(defaultItems.every((c) => c.priceCarrots === 0), true);
+      assert.equal(Math.min(...paidPrices), 300000);
+      assert.equal(Math.max(...paidPrices), 1500000);
       assert.deepEqual([...COSMETIC_CATEGORIES], ['theme', 'home', 'tile', 'rack', 'frame', 'finish']);
 
       // Admin can look up and grant carrots using 8-digit playerCode!
@@ -86,12 +89,12 @@ for (const pg of [false, true]) {
 
       const grantByCode = await wallet.adminAdjust(admin.token, {
         playerCode: playerProfile.playerCode,
-        amount: 7000000,
+        amount: 5250000,
         reason: 'Kozmetik testi',
         requestId: '1'.repeat(32),
       });
       assert.equal(grantByCode.ok, true);
-      assert.equal(grantByCode.target.carrots, 7001000);
+      assert.equal(grantByCode.target.carrots, 5251000);
 
       const initial = await market.catalog(token);
       assert.equal(initial.ok, true);
@@ -119,21 +122,23 @@ for (const pg of [false, true]) {
       assert.equal(results.filter((r) => r.duplicate).length, 1);
 
       const afterTheme = await market.catalog(token);
-      assert.equal(afterTheme.balance, 5801000); // 7001000 - 1200000
+      assert.equal(afterTheme.balance, 4351000); // 5251000 - 900000
       assert.equal(afterTheme.equippedCosmetics.theme, 'theme_rose');
 
       // Duplicate purchase of already owned item fails.
       assert.equal((await market.buyCosmetic(token, { itemId: 'theme_rose', requestId: 'cosmetic_req_theme_0002' })).code, 'already_owned');
+      // Default item is already owned and cannot be bought.
+      assert.equal((await market.buyCosmetic(token, { itemId: 'theme_default', requestId: 'cosmetic_req_theme_def1' })).code, 'already_owned');
 
       // Buy home, tile, rack, frame, finish items.
-      assert.equal((await market.buyCosmetic(token, { itemId: 'home_aegean', requestId: 'cosmetic_req_home_00001' })).ok, true); // -600000 -> 5201000
-      assert.equal((await market.buyCosmetic(token, { itemId: 'tile_royal', requestId: 'cosmetic_req_tile_00001' })).ok, true); // -2000000 -> 3201000
-      assert.equal((await market.buyCosmetic(token, { itemId: 'rack_marble', requestId: 'cosmetic_req_rack_00001' })).ok, true); // -1000000 -> 2201000
-      assert.equal((await market.buyCosmetic(token, { itemId: 'frame_bunny_crest', requestId: 'cosmetic_req_frame_0001' })).ok, true); // -1600000 -> 601000
-      assert.equal((await market.buyCosmetic(token, { itemId: 'finish_confetti', requestId: 'cosmetic_req_finish_001' })).ok, true); // -500000 -> 101000
+      assert.equal((await market.buyCosmetic(token, { itemId: 'home_aegean', requestId: 'cosmetic_req_home_00001' })).ok, true); // -450000 -> 3901000
+      assert.equal((await market.buyCosmetic(token, { itemId: 'tile_royal', requestId: 'cosmetic_req_tile_00001' })).ok, true); // -1500000 -> 2401000
+      assert.equal((await market.buyCosmetic(token, { itemId: 'rack_marble', requestId: 'cosmetic_req_rack_00001' })).ok, true); // -750000 -> 1651000
+      assert.equal((await market.buyCosmetic(token, { itemId: 'frame_bunny_crest', requestId: 'cosmetic_req_frame_0001' })).ok, true); // -1200000 -> 451000
+      assert.equal((await market.buyCosmetic(token, { itemId: 'finish_confetti', requestId: 'cosmetic_req_finish_001' })).ok, true); // -375000 -> 76000
 
       const full = await market.catalog(token);
-      assert.equal(full.balance, 101000);
+      assert.equal(full.balance, 76000);
       assert.deepEqual(full.equippedCosmetics, {
         theme: 'theme_rose',
         home: 'home_aegean',
@@ -143,11 +148,11 @@ for (const pg of [false, true]) {
         finish: 'finish_confetti',
       });
 
-      // Insufficient balance check (101000 < 400000).
+      // Insufficient balance check (76000 < 300000).
       assert.equal((await market.buyCosmetic(token, { itemId: 'tile_porcelain', requestId: 'cosmetic_req_tile_00002' })).code, 'insufficient_balance');
 
-      // Unequip theme back to default, then re-equip it.
-      const unequipped = await market.equipCosmetic(token, { category: 'theme', itemId: null });
+      // Equip default theme item clears equipped override, then re-equip paid theme.
+      const unequipped = await market.equipCosmetic(token, { category: 'theme', itemId: 'theme_default' });
       assert.equal(unequipped.ok, true);
       assert.equal(unequipped.equippedCosmetics.theme, null);
 

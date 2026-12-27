@@ -6,7 +6,7 @@ function anonymizeStatements(id) {
     {sql:'DELETE FROM community_consents WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM player_blocks WHERE account_id = ? OR target_id = ?',args:[id,id]},
     {sql:'DELETE FROM community_reports WHERE reporter = ? OR target = ?',args:[id,id]},
-    ...['market_ad_transactions','market_ad_offers','market_ad_daily','market_purchases','market_inventory','market_cosmetic_equipped','market_cosmetic_purchases','market_cosmetic_inventory'].map(table=>({sql:`DELETE FROM ${table} WHERE account_id = ?`,args:[id]})),
+    ...['market_ad_transactions','market_ad_offers','market_ad_daily','market_purchases','market_inventory','market_cosmetic_equipped','market_cosmetic_purchases','market_cosmetic_inventory','market_wheel_spins','market_wheel_daily'].map(table=>({sql:`DELETE FROM ${table} WHERE account_id = ?`,args:[id]})),
     {sql:'DELETE FROM sessions WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM admins WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM managers WHERE account_id = ?',args:[id]},
@@ -14,7 +14,7 @@ function anonymizeStatements(id) {
     {sql:'DELETE FROM player_codes WHERE account_id = ?',args:[id]},
     {sql:'DELETE FROM friendships WHERE a = ? OR b = ?',args:[id,id]},
     {sql:'DELETE FROM friend_invites WHERE sender = ? OR receiver = ?',args:[id,id]},
-    {sql:"UPDATE accounts SET name = 'Silinen Oyuncu', email = ?, password = ?, salt = ? WHERE id = ?",
+    {sql:"UPDATE accounts SET name = 'Silinen Oyuncu', email = ?, password = ?, salt = ?, apple_sub = NULL WHERE id = ?",
       args:['deleted+'+id+'@invalid.local',randomBytes(64).toString('hex'),randomBytes(16).toString('hex'),id]},
   ];
 }
@@ -24,7 +24,10 @@ class AccountLifecycle {
     const id=await this.wallet.authenticate(token);
     if(!id) return fail('Hesabına giriş yap.');
     if(confirmation!=='SİL') return fail('Silme onayı gerekli.');
-    const account=await this.db.get('SELECT email FROM accounts WHERE id = ?',id);
+    const account=await this.db.get('SELECT email, apple_sub FROM accounts WHERE id = ?',id);
+    if (account?.apple_sub && (!password || String(password).length === 0)) {
+      return this.erase(id,token);
+    }
     const verified=await this.wallet.login({email:account?.email,password});
     if(!verified.ok || verified.profile.id!==id) return fail('Şifre doğrulanamadı.');
     // Verification creates an extra session; keep it out of the deletion transaction.

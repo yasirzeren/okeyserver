@@ -2,7 +2,7 @@
 
 const RENTAL_MS = 3 * 86400000;
 const EMOJI_PRICE = 1000;
-const EMOJI_PERMANENT_PRICE = 50000;
+const EMOJI_PERMANENT_PRICE = 100000;
 const EMOJI_AD_VIEWS = 2;
 const AD_REWARDS = Object.freeze([200, 250, 300, 350, 400]);
 const rows = [

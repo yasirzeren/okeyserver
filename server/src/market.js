@@ -3,6 +3,7 @@ const { randomBytes } = require('node:crypto');
 const { DAY_MS, latestRewardTime } = require('./carrot_policy');
 const { EMOJIS, emojiById, RENTAL_MS, EMOJI_PRICE, EMOJI_PERMANENT_PRICE, EMOJI_AD_VIEWS, AD_REWARDS } = require('./emoji_catalog');
 const { COSMETICS, COSMETIC_CATEGORIES, cosmeticById } = require('./cosmetic_catalog');
+const { WHEEL_DAILY_LIMIT, WHEEL_MAX_REWARD, slicesForTier, pickWheelSlice } = require('./wheel_catalog');
 const { readAdmobUnits, validAdmobUnits } = require('./admob_config');
 const fail = (message, code = 'market_error') => ({ ok: false, message, code });
 const query = (kind, sql, ...args) => ({ kind, sql, args });
@@ -96,7 +97,7 @@ class Market {
   async identity(token) { return this.wallet.authenticate(token); }
   async snapshot(id, message = '') {
     const now = this.now(), cutoff = latestRewardTime(now);
-    const [account, inventory, daily, progress, completed, cosmeticInventory, cosmeticEquipped] = await Promise.all([
+    const [account, inventory, daily, progress, completed, cosmeticInventory, cosmeticEquipped, wheelDaily] = await Promise.all([
       this.db.get('SELECT carrots FROM accounts WHERE id = ?', id),
       this.db.all('SELECT emoji_id, expires, permanent FROM market_inventory WHERE account_id = ? AND (permanent = 1 OR expires > ?) ORDER BY emoji_id', id, now),
       this.db.get('SELECT used FROM market_ad_daily WHERE account_id = ? AND cutoff = ?', id, cutoff),
@@ -104,9 +105,12 @@ class Market {
       this.db.all("SELECT slot, purpose, emoji_id, result_amount FROM market_ad_offers WHERE account_id = ? AND cutoff = ? AND status = 'completed' ORDER BY slot", id, cutoff),
       this.db.all('SELECT item_id FROM market_cosmetic_inventory WHERE account_id = ? ORDER BY item_id', id),
       this.db.all('SELECT category, item_id FROM market_cosmetic_equipped WHERE account_id = ?', id),
+      this.db.get('SELECT used FROM market_wheel_daily WHERE account_id = ? AND cutoff = ?', id, cutoff),
     ]);
     if (!account) return fail('Hesabına giriş yap.', 'unauthenticated');
     const used = Number(daily?.used ?? 0);
+    const wheelUsed = Number(wheelDaily?.used ?? 0);
+    const wheelTier = Math.min(wheelUsed, WHEEL_DAILY_LIMIT - 1);
     const ownedCosmetics = new Set(cosmeticInventory.map((row) => row.item_id));
     const equippedCosmetics = Object.fromEntries(COSMETIC_CATEGORIES.map((category) => [category, null]));
     for (const row of cosmeticEquipped) {
@@ -127,7 +131,78 @@ class Market {
         earnedCarrots: completed.reduce((sum, row) => sum + Number(row.result_amount), 0),
         completedSlots: completed.map(row => ({ slot: Number(row.slot), purpose: row.purpose, rewardCarrots: Number(row.result_amount), ...(row.emoji_id ? { emojiId: row.emoji_id } : {}) })) },
       emojiAdProgress: Object.fromEntries(progress.map((row) => [row.emoji_id, Math.min(EMOJI_AD_VIEWS, Number(row.n))])),
+      wheel: {
+        used: wheelUsed,
+        limit: WHEEL_DAILY_LIMIT,
+        freeAvailable: wheelUsed === 0,
+        remaining: Math.max(0, WHEEL_DAILY_LIMIT - wheelUsed),
+        currentTier: wheelTier,
+        slices: slicesForTier(wheelTier),
+        maxReward: WHEEL_MAX_REWARD,
+        resetsAt: cutoff + DAY_MS,
+      },
     };
+  }
+  async spinWheel(token, { mode = 'free', requestId } = {}) {
+    const id = await this.identity(token);
+    if (!id) return fail('Çark çevirmek için hesabına giriş yap.', 'unauthenticated');
+    if (!['free', 'ad'].includes(mode) || typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)) {
+      return fail('Geçersiz çark çevirme isteği.');
+    }
+    const now = this.now(), cutoff = latestRewardTime(now);
+    const result = await this.transaction(function* (lock) {
+      const account = yield get('SELECT carrots FROM accounts WHERE id = ?' + lock, id);
+      if (!account || (yield get("SELECT 1 FROM account_controls WHERE account_id = ? AND status <> 'active'", id))) {
+        return fail('Hesap kullanılamıyor.', 'unauthenticated');
+      }
+      const previous = yield get('SELECT slot, source, slice_index, reward FROM market_wheel_spins WHERE id = ? AND account_id = ?', requestId, id);
+      if (previous) {
+        return {
+          ok: true,
+          duplicate: true,
+          spin: {
+            slot: Number(previous.slot),
+            source: previous.source,
+            sliceIndex: Number(previous.slice_index),
+            reward: Number(previous.reward),
+            slices: slicesForTier(Number(previous.slot) - 1),
+          },
+        };
+      }
+      yield run('INSERT INTO market_wheel_daily (account_id, cutoff, used) VALUES (?, ?, 0) ON CONFLICT DO NOTHING', id, cutoff);
+      const daily = yield get('SELECT used FROM market_wheel_daily WHERE account_id = ? AND cutoff = ?', id, cutoff);
+      const used = Number(daily?.used ?? 0);
+      if (used >= WHEEL_DAILY_LIMIT) {
+        return fail('Bugünkü 5 çark hakkını kullandın.', 'wheel_daily_limit');
+      }
+      const source = used === 0 ? 'free' : 'ad';
+      if (used > 0 && mode !== 'ad') {
+        return fail('Sonraki çevirmeler için reklam izlemelisin.', 'wheel_ad_required');
+      }
+      const { sliceIndex, reward, slices } = pickWheelSlice(used);
+      const slot = used + 1;
+      yield run('UPDATE market_wheel_daily SET used = ? WHERE account_id = ? AND cutoff = ?', slot, id, cutoff);
+      yield run(
+        'INSERT INTO market_wheel_spins (id, account_id, cutoff, slot, source, slice_index, reward, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        requestId, id, cutoff, slot, source, sliceIndex, reward, now,
+      );
+      yield run(
+        'INSERT INTO movements (account_id, ref, amount, reason, time) VALUES (?, ?, ?, ?, ?)',
+        id, 'wheel:' + requestId, reward, `Şans çarkı (${slot}/${WHEEL_DAILY_LIMIT})`, now,
+      );
+      yield run('UPDATE accounts SET carrots = carrots + ? WHERE id = ?', reward, id);
+      return {
+        ok: true,
+        duplicate: false,
+        spin: { slot, source, sliceIndex, reward, slices },
+      };
+    });
+    if (!result.ok) return result;
+    const snap = await this.snapshot(
+      id,
+      result.duplicate ? '' : `Çarktan ${result.spin.reward} havuç kazandın!`,
+    );
+    return { ...snap, spin: result.spin, duplicate: result.duplicate };
   }
   async catalog(token) {
     const id = await this.identity(token);
@@ -166,6 +241,7 @@ class Market {
     if (!item || typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)) {
       return fail('Geçersiz kozmetik satın alma isteği.');
     }
+    if (item.isDefault) return fail('Bu başlangıç görünümü zaten sende.', 'already_owned');
     const now = this.now();
     const result = await this.transaction(function* (lock) {
       const account = yield get('SELECT carrots FROM accounts WHERE id = ?' + lock, id);
@@ -188,9 +264,9 @@ class Market {
     const id = await this.identity(token);
     if (!id) return fail('Market için hesabına giriş yap.', 'unauthenticated');
     if (!COSMETIC_CATEGORIES.includes(category)) return fail('Geçersiz kozmetik kategorisi.');
-    const clearing = itemId == null || itemId === '';
-    const item = clearing ? null : cosmeticById(itemId);
-    if (!clearing && (!item || item.category !== category)) return fail('Geçersiz kozmetik ürünü.');
+    const clearing = itemId == null || itemId === '' || Boolean(cosmeticById(itemId)?.isDefault);
+    const item = itemId == null || itemId === '' ? null : cosmeticById(itemId);
+    if (itemId != null && itemId !== '' && (!item || item.category !== category)) return fail('Geçersiz kozmetik ürünü.');
     const now = this.now();
     const result = await this.transaction(function* (lock) {
       const account = yield get('SELECT id FROM accounts WHERE id = ?' + lock, id);
@@ -204,7 +280,7 @@ class Market {
       yield run('INSERT INTO market_cosmetic_equipped (account_id, category, item_id, updated) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, category) DO UPDATE SET item_id = excluded.item_id, updated = excluded.updated', id, category, itemId, now);
       return { ok: true };
     });
-    return result.ok ? this.snapshot(id, clearing ? 'Varsayılan görünüm seçildi.' : `${item.name} kullanılıyor.`) : result;
+    return result.ok ? this.snapshot(id, clearing ? (item?.isDefault ? `${item.name} kullanılıyor.` : 'Varsayılan görünüm seçildi.') : `${item.name} kullanılıyor.`) : result;
   }
   async offer(token, { purpose, emojiId, platform } = {}) {
     const id = await this.identity(token);

@@ -5,6 +5,7 @@ const { AccountLifecycle } = require('./account_lifecycle');
 const { publicPage } = require('./public_pages');
 const { Market } = require('./market');
 const { CommunitySafety, offensive } = require('./community_safety');
+const { verifyAppleIdentityToken } = require('./apple_auth');
 const { createAdmobHandler } = require('./admob_ssv');
 const { createHash } = require('node:crypto');
 const { healthPayload } = require('./health');
@@ -112,6 +113,18 @@ io.on('connection', (socket) => {
     ? {ok:false, message:'Oyuncu adı topluluk kurallarına uygun değil.'}
     : wallet ? auth(socket, () => wallet.register(d)) : walletUnavailable);
   on('account_login', (d) => wallet ? auth(socket, () => wallet.login(d)) : walletUnavailable);
+  on('account_apple_login', (d) => wallet ? auth(socket, async () => {
+    const verified = await verifyAppleIdentityToken(d?.identityToken);
+    if (!verified.ok) return verified;
+    const given = typeof d?.givenName === 'string' ? d.givenName.trim() : '';
+    const family = typeof d?.familyName === 'string' ? d.familyName.trim() : '';
+    const combinedName = [given, family].filter(Boolean).join(' ').trim();
+    return wallet.loginWithApple({
+      appleSub: verified.sub,
+      email: verified.email,
+      name: combinedName || (typeof d?.name === 'string' ? d.name : ''),
+    });
+  }) : walletUnavailable);
   on('account_reset_send', (d) => wallet?.sendResetCode && resetSecret?.length >= 32 && mailKey && mailFrom
     ? auth(socket, () => wallet.sendResetCode(d, { secret: resetSecret, send: sendResetEmail }))
     : resetUnavailable);
@@ -134,6 +147,7 @@ io.on('connection', (socket) => {
   on('market_ad_offer', (d) => market?.offer(d.token,d) ?? walletUnavailable);
   on('market_ad_status', (d) => market?.status(d.token,d.offerId) ?? walletUnavailable);
   on('market_ad_cancel', (d) => market?.cancel(d.token,d.offerId) ?? walletUnavailable);
+  on('market_wheel_spin', (d) => market?.spinWheel(d.token,d) ?? walletUnavailable);
   on('account_logout', (d) => wallet?.logout(d.token) ?? walletUnavailable);
 
   on('account_delete', (d) => accountLifecycle ? auth(socket, () => accountLifecycle.remove(d.token,d.password,d.confirmation)) : walletUnavailable);

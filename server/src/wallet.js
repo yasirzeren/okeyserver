@@ -58,6 +58,10 @@ class Wallet {
     this.db.exec(require('./management_schema'));
     this.db.exec(require('./market_schema'));
     this.db.exec(require('./community_schema'));
+    if (!this.db.prepare('PRAGMA table_info(accounts)').all().some((row) => row.name === 'apple_sub')) {
+      this.db.exec('ALTER TABLE accounts ADD COLUMN apple_sub TEXT');
+      this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS accounts_apple_sub_unique ON accounts(apple_sub) WHERE apple_sub IS NOT NULL');
+    }
     // The game state lives in memory. After a restart its unfinished matches
     // cannot resume, so release their entries from the persistent wallet.
     if (recoverPending) {
@@ -87,7 +91,7 @@ class Wallet {
   }
 
   profile(id) {
-    const profile = this.db.prepare('SELECT id, name, carrots FROM accounts WHERE id = ?').get(id);
+    const profile = this.db.prepare('SELECT id, name, carrots, apple_sub FROM accounts WHERE id = ?').get(id);
     if (!profile) return profile;
     let code = this.db.prepare('SELECT code FROM player_codes WHERE account_id = ?').get(id);
     for (let attempt = 0; !code && attempt < 20; attempt++) {
@@ -96,7 +100,13 @@ class Wallet {
       code = this.db.prepare('SELECT code FROM player_codes WHERE account_id = ?').get(id);
     }
     if (!code) throw new Error('Could not assign player code');
-    return { ...profile, playerCode: code.code };
+    return {
+      id: profile.id,
+      name: profile.name,
+      carrots: profile.carrots,
+      hasAppleLink: Boolean(profile.apple_sub),
+      playerCode: code.code,
+    };
   }
 
   isManager(id) {
@@ -230,6 +240,44 @@ class Wallet {
     const hash = scryptSync(password, row?.salt ?? '00000000000000000000000000000000', 64);
     if (!row || !timingSafeEqual(hash, Buffer.from(row.password, 'hex'))) return fail('E-posta veya şifre hatalı.');
     return this.session(row.id);
+  }
+
+  loginWithApple({ appleSub, email, name }) {
+    const sub = typeof appleSub === 'string' ? appleSub.trim() : '';
+    if (!sub) return fail('Geçersiz Apple kullanıcı kimliği.');
+    const cleanEmail = typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim().toLowerCase())
+      ? email.trim().toLowerCase()
+      : null;
+    let cleanName = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '';
+    if (cleanName.length > 14) cleanName = cleanName.slice(0, 14).trim();
+    if (!cleanName || offensive(cleanName)) cleanName = `Oyuncu${randomInt(1000, 9999)}`;
+
+    return this.transaction(() => {
+      const existingBySub = this.db.prepare('SELECT id FROM accounts WHERE apple_sub = ?').get(sub);
+      if (existingBySub) return this.session(existingBySub.id);
+
+      if (cleanEmail) {
+        const existingByEmail = this.db.prepare('SELECT id, apple_sub FROM accounts WHERE email = ?').get(cleanEmail);
+        if (existingByEmail) {
+          if (existingByEmail.apple_sub && existingByEmail.apple_sub !== sub) {
+            return fail('Bu e-posta başka bir Apple hesabına bağlı.');
+          }
+          this.db.prepare('UPDATE accounts SET apple_sub = ? WHERE id = ?').run(sub, existingByEmail.id);
+          return this.session(existingByEmail.id);
+        }
+      }
+
+      const id = randomUUID();
+      const safeEmail = cleanEmail || `apple_${createHash('sha256').update(sub).digest('hex').slice(0, 16)}@privaterelay.appleid.com`;
+      const salt = randomBytes(16).toString('hex');
+      const password = randomBytes(32).toString('hex');
+      const hash = scryptSync(password, salt, 64).toString('hex');
+      this.db.prepare(
+        'INSERT INTO accounts (id, email, name, salt, password, apple_sub) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(id, safeEmail, cleanName, salt, hash, sub);
+      this.credit(id, 'welcome', STARTING_CARROTS, 'Başlangıç hediyesi');
+      return this.session(id);
+    });
   }
 
   logout(token) {
